@@ -477,6 +477,94 @@ button {
   padding: 0 2px;
 }
 
+.swift-kbd {
+  border: 1px solid var(--background-modifier-border);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  padding: 0 0.25em;
+  background: var(--background-secondary);
+  font-size: 0.9em;
+}
+
+.swift-sub {
+  vertical-align: sub;
+  font-size: 0.8em;
+}
+
+.swift-sup {
+  vertical-align: super;
+  font-size: 0.8em;
+}
+
+.swift-small {
+  font-size: 0.85em;
+}
+
+.swift-big {
+  font-size: 1.2em;
+}
+
+.cm-line.swift-html-source {
+  font-family: var(--font-monospace);
+  font-size: 0.9em;
+}
+
+.swift-html-block {
+  display: block;
+  margin: 0.35em 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.swift-html-block > :first-child {
+  margin-top: 0;
+}
+
+.swift-html-block > :last-child {
+  margin-bottom: 0;
+}
+
+.swift-html-block img {
+  max-width: 100%;
+  height: auto;
+}
+
+.swift-html-block a {
+  color: var(--text-accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.swift-html-block table {
+  border-collapse: collapse;
+  margin: 0.4em 0;
+}
+
+.swift-html-block th,
+.swift-html-block td {
+  border: 1px solid var(--background-modifier-border);
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.swift-html-block details {
+  margin: 0.4em 0;
+}
+
+.swift-html-block summary {
+  cursor: pointer;
+}
+
+.swift-html-block pre {
+  overflow-x: auto;
+  padding: 10px 14px;
+  border-radius: var(--code-radius);
+  background: var(--code-background);
+  font-family: var(--font-monospace);
+  font-size: var(--code-size);
+}
+
 .swift-inline-code {
   padding: 0.15em 0.3em;
   border-radius: var(--code-radius);

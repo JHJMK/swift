@@ -10,6 +10,8 @@ export interface WidgetContext {
   /** remeasure tells the editor a widget changed height, as a picture
    * loading does, so the text below it stays in step with the caret. */
   remeasure(): void;
+  /** openLink opens a link inside a rendered HTML block. */
+  openLink(url: string): void;
   toggleTask(pos: number): void;
   renumberList(pos: number, start: number): void;
   enter(pos: number): void;
@@ -445,6 +447,56 @@ export class HrWidget extends WidgetType {
     wrap.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      this.ctx.enter(this.pos);
+    });
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+/** HtmlBlockWidget shows sanitized block HTML; clicking it reveals the
+ * source again so the note stays editable. */
+export class HtmlBlockWidget extends WidgetType {
+  constructor(
+    readonly html: string,
+    readonly pos: number,
+    readonly ctx: WidgetContext,
+  ) {
+    super();
+  }
+
+  eq(other: HtmlBlockWidget): boolean {
+    return other.html === this.html && other.pos === this.pos;
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = el("div", "swift-html-block");
+    // The caller sanitized this HTML before constructing the widget.
+    wrap.innerHTML = this.html;
+    for (const img of Array.from(wrap.querySelectorAll("img"))) {
+      img.addEventListener("load", () => this.ctx.remeasure());
+      img.addEventListener("error", () => this.ctx.remeasure());
+    }
+    wrap.addEventListener("mousedown", (event) => {
+      if ((event.target as Element | null)?.closest("summary")) return;
+      event.preventDefault();
+    });
+    wrap.addEventListener("click", (event) => {
+      const target = event.target as HTMLElement | null;
+      // The browser owns <details>; clicking its summary should collapse or
+      // expand the content rather than jump to the source.
+      if (target?.closest("summary")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const link = target?.closest<HTMLAnchorElement>("a[href]");
+      if (link && (event.metaKey || event.ctrlKey)) {
+        const href = link.getAttribute("href") ?? "";
+        if (href) this.ctx.openLink(href);
+        return;
+      }
       this.ctx.enter(this.pos);
     });
     return wrap;

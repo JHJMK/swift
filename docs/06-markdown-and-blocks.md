@@ -19,7 +19,7 @@ Swift 的 Web 编辑器支持常用 Markdown 语法，并额外兼容少量双�
 - 图片和附件；
 - 链接、自动链接、`[[双链]]` 样式；
 - 水平分割线；
-- 少量行内 HTML 标签；
+- 安全的行内 HTML 和 HTML 块；
 - Mermaid 图表。
 
 Swift 不是完整的双链笔记实现，也未提供插件、反向链接、白板、数据库视图等高级能力。详见[第 16 节](#16-不支持的写法)。
@@ -381,19 +381,44 @@ Swift 会把 `[[目标]]` 或 `[[目标|显示文字]]` 显示为链接样式，
 
 单独一行的 `---` 会渲染为一条水平分割线。注意不要和表格分隔行或 YAML front matter 混淆。
 
-## 14. 行内 HTML
+## 14. HTML
 
-实时预览支持少量行内标签：
+实时预览和阅读模式支持常见、安全的 HTML，光标离开后渲染；光标进入 HTML 块时显示源码，点击渲染后的块可以回到源码编辑。
+
+行内标签：
 
 ```markdown
-<u>下划线</u>
-<strong>加粗</strong>
-<em>斜体</em>
-<del>删除线</del>
-<br>
+<span style="color: red">红色文字</span>
+<mark>高亮</mark>
+<kbd>⌘K</kbd>
+H<sub>2</sub>O，x<sup>2</sup>
+<a href="https://example.com">链接</a>
+<img src="./.assets/图片.png" alt="图片">
 ```
 
-除此之外的 HTML 块、脚本、样式和复杂标签不会被当作富文本渲染；请使用 Markdown 语法。
+支持的块：
+
+```markdown
+<div style="text-align: center">居中的内容</div>
+
+<details>
+  <summary>展开</summary>
+  折叠内容
+</details>
+```
+
+常见标签包括 `span`、`font`、`mark`、`kbd`、`sub`、`sup`、`small`、`big`、`abbr`、`a`、`img`、`div`、`p`、`center`、`details`、`summary`、`blockquote`、`ul`/`ol`/`li`、表格标签和 `h1`–`h6`。`style` 支持颜色、字体、间距、边框、宽高等展示属性。
+
+安全限制：
+
+- `script`、`style`、`iframe`、`object`、`embed`、表单控件、`svg`、音视频等标签不会渲染；
+- 事件属性（如 `onclick`）会被移除；
+- `javascript:`、内嵌 SVG data URL，以及 `url()`、`expression()` 等可加载资源或执行代码的 CSS 会被拒绝；
+- 相对图片路径按当前文档的 `.assets/` 解析，网络图片仍会联网加载。
+
+光标在 HTML 块内时显示源码；在普通段落里，行内 HTML 会在光标所在行显示源码，移开后渲染。
+
+> 以上是默认 Web 编辑器的能力。回退到原生编辑器时只保留少量行内标签和基础 HTML 块，样式和复杂块可能不显示。PDF/Word 导出也仍走原生转换，复杂的 HTML 块和样式可能与编辑器显示不同；需要完整保留 HTML 时请导出 Markdown。
 
 ## 15. 转义
 

@@ -1,4 +1,5 @@
 import { Range, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { syntaxTree } from "@codemirror/language";
 import {
   Decoration,
   EditorView,
@@ -14,6 +15,12 @@ import {
 import { cachedMermaidSvg } from "./mermaid";
 import { renumberOrderedFrom } from "./lists";
 import {
+  findHTMLClose,
+  htmlInlineStyle,
+  parseHTMLTag,
+  sanitizeHTML,
+} from "./html";
+import {
   bareUrlAt,
   delimiterRole,
   escapeMask,
@@ -25,6 +32,7 @@ import {
 import {
   CodeFlairWidget,
   HrWidget,
+  HtmlBlockWidget,
   ImageWidget,
   LineBreakWidget,
   ListMarkerWidget,
@@ -55,6 +63,21 @@ interface PreviewValue {
 }
 
 let viewRef: EditorView | null = null;
+
+// Sanitizing a block parses it as DOM, which is too costly to repeat on
+// every caret move; the same source with the same document resolves to
+// the same HTML. The cache is small because HTML blocks are rare.
+const htmlBlockCache = new Map<string, string>();
+
+function sanitizedBlockHTML(raw: string, docId: string, resolve: (ref: string) => string): string {
+  const key = `${docId}\u0000${raw}`;
+  const hit = htmlBlockCache.get(key);
+  if (hit !== undefined) return hit;
+  const html = sanitizeHTML(raw, resolve);
+  if (htmlBlockCache.size >= 64) htmlBlockCache.clear();
+  htmlBlockCache.set(key, html);
+  return html;
+}
 
 /** attachView gives the widgets of the decorations a view to dispatch on. */
 export function attachView(view: EditorView) {
@@ -113,6 +136,7 @@ function build(
     remeasure() {
       viewRef?.requestMeasure();
     },
+    openLink: options.openLink,
     toggleTask(pos) {
       if (options.preview()) return;
       const view = viewRef;
@@ -280,7 +304,7 @@ function build(
         }
       }
       if (ch === "<") {
-        const lineBreak = /^<br\s*\/?>/i.exec(text.slice(i));
+        const lineBreak = /^<br\b[^>]*\/?>/i.exec(text.slice(i));
         if (lineBreak) {
           if (!isActive) {
             decos.push(
@@ -336,6 +360,54 @@ function build(
             i = end + 1;
             continue;
           }
+        }
+      }
+      const htmlTag = parseHTMLTag(text, i);
+      const htmlStyle = htmlTag ? htmlInlineStyle(htmlTag) : null;
+      if (htmlTag && htmlStyle) {
+        const markup = (from: number, to: number) => {
+          if (from >= to) return;
+          if (!isActive) hide(base + from, base + to);
+          else style(base + from, base + to, "swift-formatting");
+        };
+        if (htmlStyle.void) {
+          if (htmlStyle.image) {
+            const image = htmlStyle.image;
+            const src = inlineAssetUrl(image.src) || options.assetUrl(image.src);
+            if (src) {
+              decos.push(
+                Decoration.replace({
+                  widget: new ImageWidget(src, image.alt, base + i, false, image.ref, ctx),
+                }).range(base + i, base + htmlTag.end),
+              );
+              atomicRanges.push(Decoration.mark({}).range(base + i, base + htmlTag.end));
+            } else {
+              markup(i, htmlTag.end);
+            }
+          } else {
+            markup(i, htmlTag.end);
+          }
+          i = htmlTag.end;
+          continue;
+        }
+        const close = findHTMLClose(text, htmlTag.name, htmlTag.end, n);
+        if (close) {
+          markup(i, htmlTag.end);
+          markup(close.start, close.end);
+          const attributes = { ...htmlStyle.attributes };
+          if (htmlStyle.link) {
+            attributes["data-href"] = htmlStyle.link;
+            if (!attributes.title) attributes.title = htmlStyle.link;
+          }
+          style(
+            base + htmlTag.end,
+            base + close.start,
+            [...htmlStyle.classes, htmlStyle.link ? "swift-link" : ""].filter(Boolean).join(" "),
+            attributes,
+          );
+          inline(base, text, isActive, htmlTag.end, close.start);
+          i = close.end;
+          continue;
         }
       }
       if (ch === "[" && text[i + 1] === "[") {
@@ -526,8 +598,46 @@ function build(
     for (let n = table.fromLine; n <= table.toLine; n++) covered.add(n);
   }
 
+  // Block HTML renders as a sanitized widget while the cursor is outside
+  // its lines. Inside the block every line stays source, not a mix of
+  // rendered inline tags and raw markup.
+  const htmlSourceLines = new Set<number>();
+  syntaxTree(state).iterate({
+    enter(node) {
+      if (node.name !== "HTMLBlock" || node.to <= node.from) return;
+      const lineFrom = doc.lineAt(node.from).number - 1;
+      const lineTo = doc.lineAt(Math.max(node.from, node.to - 1)).number - 1;
+      for (let n = lineFrom; n <= lineTo; n++) {
+        if (active.has(n) || covered.has(n)) {
+          if (active.has(n) && !covered.has(n)) {
+            for (let k = lineFrom; k <= lineTo; k++) htmlSourceLines.add(k);
+          }
+          return;
+        }
+      }
+      const raw = doc.sliceString(node.from, node.to);
+      const html = sanitizedBlockHTML(
+        raw,
+        options.docId,
+        (ref) => inlineAssetUrl(ref) || options.assetUrl(ref),
+      );
+      if (!html) return;
+      decos.push(
+        Decoration.replace({
+          widget: new HtmlBlockWidget(html, node.from, ctx),
+          block: true,
+        }).range(node.from, node.to),
+      );
+      for (let n = lineFrom; n <= lineTo; n++) covered.add(n);
+    },
+  });
+
   for (let n = 0; n < lines.length; n++) {
     if (covered.has(n)) continue;
+    if (htmlSourceLines.has(n)) {
+      addLine(n, "swift-html-source");
+      continue;
+    }
     const line = doc.line(n + 1);
     const text = line.text;
     const isActive = lineActive(active, n);
