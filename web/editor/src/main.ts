@@ -139,6 +139,10 @@ let slashStart = 0;
 let slashItems: SlashItem[] = [];
 let slashIndex = 0;
 let blockMenu: HTMLElement | null = null;
+// The title's own state of an input method and of the keyboard, which
+// decides whether Enter commits the composition or leaves the title.
+let titleComposing = false;
+let titleComposedAt = 0;
 let toolbarTimer = 0;
 const toolbarButtons: Record<string, HTMLButtonElement> = {};
 let blockLabel: HTMLElement | null = null;
@@ -736,10 +740,14 @@ els.editor.addEventListener(
   true,
 );
 
-// Keep Edit > Paste enabled only while the page has the keyboard.
-window.addEventListener("focus", () => {
+// Edit > Paste is enabled only while the page has the keyboard. The
+// title field counts too: without its focus report, a paste by Cmd+V in it
+// reaches the menu, and the disabled menu item drops the text.
+function syncFocus(): void {
   void bridge.call<void>(`${SERVICE}.SetFocused`, !isReadOnly()).catch(() => undefined);
-});
+}
+
+window.addEventListener("focus", () => syncFocus());
 window.addEventListener("blur", () => {
   void bridge.call<void>(`${SERVICE}.SetFocused`, false).catch(() => undefined);
 });
@@ -1490,6 +1498,12 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
     return;
   }
   if (!clip || clip.done) return;
+  // The title is one line of plain text: a paste into it must not turn the
+  // clipboard into Markdown for the body.
+  if (document.activeElement === els.title) {
+    insertTitleText(clip.text);
+    return;
+  }
   // A code block takes the clipboard literally, as a paste with the mouse
   // does: no Markdown escaping and no paragraph breaks between its lines.
   if (inFencedCode()) {
@@ -1662,6 +1676,14 @@ function titleMenuEntries(): ContextMenuEntry[] {
   return entries;
 }
 
+/** insertTitleText puts text in the title, on one line, at its caret. */
+function insertTitleText(text: string): void {
+  const line = text.replace(/\r?\n/g, " ");
+  if (!line) return;
+  els.title.focus();
+  document.execCommand("insertText", false, line);
+}
+
 /** pasteIntoTitle inserts the clipboard's text in the title, on one line. */
 async function pasteIntoTitle(): Promise<void> {
   let clip: ClipboardResult;
@@ -1671,10 +1693,7 @@ async function pasteIntoTitle(): Promise<void> {
     return;
   }
   if (!clip || clip.done) return;
-  const text = clip.text.replace(/\r?\n/g, " ");
-  if (!text) return;
-  els.title.focus();
-  document.execCommand("insertText", false, text);
+  insertTitleText(clip.text);
 }
 
 function runTitleCommand(command: "cut" | "copy"): void {
@@ -2110,8 +2129,22 @@ function commitTitle() {
     });
 }
 
+els.title.addEventListener("compositionstart", () => {
+  titleComposing = true;
+});
+els.title.addEventListener("compositionend", () => {
+  titleComposing = false;
+  titleComposedAt = Date.now();
+});
 els.title.addEventListener("keydown", (event) => {
-  if (event.isComposing) return;
+  // An input method commits its composition with Enter. Safari reports
+  // that Enter as an ordinary one once the composition ended, so the
+  // commit must not also leave the title for the body.
+  if (event.isComposing || titleComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && Date.now() - titleComposedAt < 80) {
+    event.preventDefault();
+    return;
+  }
   if (event.key === "Enter") {
     event.preventDefault();
     els.title.blur();
@@ -2126,7 +2159,11 @@ els.title.addEventListener("keydown", (event) => {
     view.focus();
   }
 });
-els.title.addEventListener("blur", commitTitle);
+els.title.addEventListener("focus", () => syncFocus());
+els.title.addEventListener("blur", () => {
+  commitTitle();
+  window.setTimeout(syncFocus, 0);
+});
 els.title.addEventListener("input", () => {
   els.title.classList.toggle("is-empty", (els.title.textContent ?? "").length === 0);
 });

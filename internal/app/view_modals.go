@@ -138,6 +138,7 @@ func (a *app) confirmModal(c *ui.Context) {
 }
 
 const (
+	settingsGeneral   = "general"
 	settingsWorkspace = "workspace"
 	settingsDisplay   = "display"
 	settingsSync      = "sync"
@@ -150,9 +151,9 @@ func (a *app) settingsModal(c *ui.Context) {
 		return
 	}
 	switch a.settingsSection {
-	case settingsWorkspace, settingsDisplay, settingsSync, settingsLogs, settingsAbout:
+	case settingsGeneral, settingsWorkspace, settingsDisplay, settingsSync, settingsLogs, settingsAbout:
 	default:
-		a.settingsSection = settingsWorkspace
+		a.settingsSection = settingsGeneral
 	}
 	t := c.Theme()
 	windowWidth, windowHeight := c.Size()
@@ -176,6 +177,7 @@ func (a *app) settingsModal(c *ui.Context) {
 			ui.Column(c).Width(180).FillHeight().Padding(10, 8).Gap(2).
 				Background(ui.Hex(sidebarBg)).BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
 				ui.Text(c, "设置").FontSize(18).Bold().Padding(8, 10, 12, 10)
+				a.settingsNavItem(c, settingsGeneral, iconGear, "常规")
 				a.settingsNavItem(c, settingsWorkspace, iconFolder, "文档目录")
 				a.settingsNavItem(c, settingsDisplay, iconWidth, "文档显示")
 				a.settingsNavItem(c, settingsSync, iconCloud, "远端同步")
@@ -188,6 +190,8 @@ func (a *app) settingsModal(c *ui.Context) {
 				ui.Text(c, settingsHint(a.settingsSection)).FontSize(12).TextColor(t.TextMuted)
 				ui.Scroll(c).Grow(1).Scrollbars(false).Children(func() {
 					switch a.settingsSection {
+					case settingsGeneral:
+						a.generalSettingsSection(c)
 					case settingsWorkspace:
 						a.workspaceSettingsSection(c)
 					case settingsDisplay:
@@ -276,6 +280,8 @@ func (a *app) settingsNavItem(c *ui.Context, section string, icon *ui.SVG, label
 
 func settingsTitle(section string) string {
 	switch section {
+	case settingsGeneral:
+		return "常规"
 	case settingsDisplay:
 		return "文档显示"
 	case settingsSync:
@@ -291,6 +297,8 @@ func settingsTitle(section string) string {
 
 func settingsHint(section string) string {
 	switch section {
+	case settingsGeneral:
+		return "关闭窗口和菜单栏托盘的行为。"
 	case settingsDisplay:
 		return "打开文档的模式，以及默认的行距和字号。"
 	case settingsSync:
@@ -302,6 +310,38 @@ func settingsHint(section string) string {
 	default:
 		return "所有知识库的根文件夹，以及迁移和打开它的操作。"
 	}
+}
+
+// generalSettingsSection is the settings' 常规 page.
+func (a *app) generalSettingsSection(c *ui.Context) {
+	t := c.Theme()
+	choice := func(label string, selected bool, run func()) {
+		b := ui.Button(c, label).Padding(4, 12)
+		if selected {
+			b = b.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
+		}
+		if b.Clicked() {
+			run()
+			a.update()
+		}
+	}
+	ui.Column(c).Gap(6).Children(func() {
+		ui.Text(c, "点击关闭按钮时").FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(6).Children(func() {
+			choice("关闭到后台", a.closesToBackground(), func() {
+				if err := a.saveCloseBehavior(closeToBackground); err != nil {
+					a.setError(err)
+				}
+			})
+			choice("直接退出", !a.closesToBackground(), func() {
+				if err := a.saveCloseBehavior(closeToQuit); err != nil {
+					a.setError(err)
+				}
+			})
+		})
+		ui.Text(c, "关闭到后台时，Swift 留在菜单栏（Windows/Linux 为通知区域）继续同步，从托盘菜单才能真正退出。").
+			FontSize(12).TextColor(t.TextMuted)
+	})
 }
 
 // workspaceSettingsSection is the settings' 文档目录 page.

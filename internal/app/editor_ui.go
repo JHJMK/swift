@@ -32,7 +32,7 @@ func (a *app) docTopBar(c *ui.Context, doc *docState) {
 			if title == "" {
 				title = "未命名"
 			}
-			if doc.Note {
+			if doc.Note && !doc.Temp {
 				title = "小记"
 			}
 			ui.Text(c, title).FontSize(15).Bold().SingleLine()
@@ -45,7 +45,10 @@ func (a *app) docTopBar(c *ui.Context, doc *docState) {
 			if a.vault.IsExternal(doc.Rel) {
 				status += " · 外部引用"
 			}
-			if doc.Note {
+			switch {
+			case doc.Temp:
+				status = "临时 · " + status
+			case doc.Note:
 				status = "小记 · " + status
 			}
 			ui.Text(c, status).FontSize(12).TextColor(t.TextMuted).SingleLine()

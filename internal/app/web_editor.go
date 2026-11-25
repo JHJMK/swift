@@ -287,7 +287,12 @@ func (a *app) docKey() string {
 		return ""
 	}
 	if a.doc.Note {
-		return "note"
+		if a.doc.Source == "" {
+			return "note"
+		}
+		// Each file's tab has its own id, so a late save from the tab
+		// that just closed is not taken for the open one.
+		return "note:" + a.doc.Source
 	}
 	return a.doc.Rel
 }

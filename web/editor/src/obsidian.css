@@ -984,11 +984,15 @@ button {
  * measures a widget's own box, and margins that escape it leave the lines
  * below offset from the caret and clicks. */
 .swift-image-block {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
+  display: block;
   padding: 0.6em 0;
+}
+
+/* The indentation of a picture on its own line, drawn again because the
+   widget replaces the whole line. */
+.swift-image-indent {
+  white-space: pre;
+  tab-size: 4;
 }
 
 .swift-image {

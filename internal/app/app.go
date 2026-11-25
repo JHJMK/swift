@@ -57,6 +57,12 @@ type docState struct {
 	// Note tells that the page is the quick note, which belongs to no
 	// knowledge base until it is saved to one.
 	Note bool
+	// Temp tells that the note came from a Markdown file the system asked
+	// the app to open. It is kept aside, so the quick note stays as it
+	// was until the temporary one is saved to a knowledge base.
+	Temp bool
+	// Source is the file a temporary note was opened from.
+	Source string
 
 	// ReadOnly shows a document of an external knowledge base, which the
 	// app reads where it is and does not write.
@@ -138,6 +144,17 @@ type app struct {
 	doc         *docState
 	previewMode bool
 	saveAt      time.Time
+	// pendingOpen are files the system asked to open before the window
+	// and the vault were ready.
+	pendingOpen []string
+	// ready tells that the window exists and the app can show a document.
+	ready bool
+	// noteTabs are the quick note page's tabs: the quick note first, then
+	// the files opened from outside the vault. noteActive is the tab
+	// shown.
+	noteTabs    []NoteTab
+	noteActive  int
+	notesLoaded bool
 	// dashboardCache holds the workbench statistics until the tree, a
 	// document, or the calendar day changes.
 	dashboardCache *dashboardData
@@ -533,7 +550,7 @@ func (a *app) flushDoc() {
 		if title == "" {
 			title = "小记"
 		}
-		if err := a.vault.WriteNote(title, md); err != nil {
+		if err := a.writeNoteTab(doc.Source, title, md); err != nil {
 			a.setError(err)
 			return
 		}
@@ -905,61 +922,6 @@ func (a *app) askNewDocAt() {
 	a.update()
 }
 
-// openNote opens the quick note, which is outside every knowledge base.
-func (a *app) openNote() {
-	if a.doc != nil && a.doc.Note {
-		return
-	}
-	a.allKBs = false
-	a.flushTitle()
-	a.flushDoc()
-	title, body, err := a.vault.ReadNote()
-	if err != nil {
-		a.setError(err)
-		return
-	}
-	if title == "" {
-		title = "小记"
-	}
-	web := a.editorWeb && a.webView != nil
-	var fences map[string]codeFenceInfo
-	var document *richtext.Document
-	saved := body
-	if !web {
-		text := richtext.ParseMarkdown(body)
-		if strings.TrimSpace(body) == "" {
-			text = richtext.NewText("")
-		}
-		text = a.loadImages(text, "")
-		text, fences = a.annotateCodeFences(text, body)
-		document = a.newNativeDocument(text)
-		saved = nativeMarkdown(document.Text(), fences)
-	}
-	a.doc = &docState{
-		Note:       true,
-		Title:      title,
-		Doc:        document,
-		Saved:      saved,
-		Markdown:   body,
-		Web:        web,
-		MTime:      time.Now(),
-		codeFences: fences,
-	}
-	a.previewMode = false
-	a.loadPageSettings(a.doc)
-	a.doc.ShowTitle = true
-	a.doc.TitleDraft = title
-	a.selected = ""
-	a.selectedIsDir = false
-	a.findOpen = false
-	if web {
-		a.sendWebOpen()
-	} else {
-		a.refocusEditor = true
-	}
-	a.update()
-}
-
 // askNoteSaveTo asks where the quick note goes in the knowledge bases.
 func (a *app) askNoteSaveTo() {
 	if a.doc == nil || !a.doc.Note {
@@ -995,6 +957,13 @@ func (a *app) saveNoteTo(rel string) error {
 	if title == "" {
 		title = "小记"
 	}
+	// The document is Markdown, whatever the opened file was called.
+	if ext := filepath.Ext(title); ext != "" {
+		switch strings.ToLower(ext) {
+		case ".md", ".markdown", ".txt":
+			title = strings.TrimSuffix(title, ext)
+		}
+	}
 	md := a.doc.Markdown
 	if !a.doc.Web {
 		md = nativeMarkdown(a.doc.Doc.Text(), a.doc.codeFences)
@@ -1014,13 +983,29 @@ func (a *app) saveNoteTo(rel string) error {
 	if _, err := a.vault.WriteDoc(docRel, md); err != nil {
 		return err
 	}
+	// The tab the note went to a knowledge base from is done: the quick
+	// note empties, or the file's tab closes, while the other tabs stay.
+	a.loadNoteTabs()
+	if a.doc.Source == "" {
+		if err := a.vault.ClearNote(); err != nil {
+			return err
+		}
+		// File tabs may still show pictures from the shared asset folder.
+		if len(a.noteTabs) == 1 {
+			a.vault.RemoveNoteAssets()
+		}
+		a.noteTabs[0] = NoteTab{}
+		if a.noteActive != 0 {
+			a.noteActive = 0
+		}
+	} else if index := a.noteTabIndex(a.doc.Source); index > 0 {
+		a.noteTabs = append(a.noteTabs[:index], a.noteTabs[index+1:]...)
+		a.noteActive = 0
+	}
+	a.saveNoteTabs()
 	a.doc.Dirty = false
 	a.doc.rememberWrite(md)
 	a.doc.Saved = md
-	if err := a.vault.ClearNote(); err != nil {
-		return err
-	}
-	a.vault.RemoveNoteAssets()
 	a.refreshTree()
 	a.openNewDoc(docRel)
 	return nil
@@ -1057,6 +1042,9 @@ func (a *app) applyTitleDraft() bool {
 		}
 		a.doc.Title = title
 		a.doc.TitleDraft = title
+		a.loadNoteTabs()
+		a.setNoteTab(a.doc.Source, title, a.doc.Markdown)
+		a.saveNoteTabs()
 		a.markDocDirty()
 		return true
 	}
@@ -1954,6 +1942,10 @@ func (a *app) adoptWorkspace(abs string) {
 	}
 	a.stopSync()
 	a.vault = v
+	// The new vault has its own quick note and tabs.
+	a.noteTabs = nil
+	a.noteActive = 0
+	a.notesLoaded = false
 	a.cfg.Workspace = v.Root
 	if err := saveConfig(a.cfg); err != nil {
 		a.setError(err)
@@ -1962,6 +1954,7 @@ func (a *app) adoptWorkspace(abs string) {
 	a.doc = nil
 	a.refreshTree()
 	a.startSync()
+	a.openPendingFiles()
 }
 
 func (a *app) migrateTo(newRoot string) {

@@ -10,6 +10,7 @@ type (
 	SearchResult    = vault.SearchResult
 	RecentEntry     = vault.RecentEntry
 	NavigationEntry = vault.NavigationEntry
+	NoteTab         = vault.NoteTab
 )
 
 // OpenVault opens the folder at root as a vault.

@@ -27,16 +27,16 @@ Swift 把知识库式的内容管理和 Markdown 写作放在一起：知识库�
 | 阅读记忆 | 每个知识库分别记住上次打开的文档和滚动位置，再次进入时恢复 | [知识库管理](docs/03-knowledge-bases.md#3-打开知识库) |
 | 目录与文档树 | 目录/分组、拖放、复制粘贴、置顶、移出、复制文档路径、子文档；最多 4 级 | [目录与文档树](docs/04-tree-and-documents.md) |
 | Markdown 写作 | 实时预览、标题、列表、任务、引用、代码块、表格、图片、附件、Mermaid、安全 HTML；右键可粘贴保留格式或纯文本；代码围栏成对删除，预览模式禁止剪切修改 | [编辑文档](docs/05-editing.md) / [Markdown 与内容块](docs/06-markdown-and-blocks.md) |
-| 小记 | 不属于任何知识库的速记，之后可保存到知识库 | [小记](docs/07-quick-note.md) |
+| 小记 | 不属于任何知识库的速记，外部打开的 Markdown 也在小记的标签页中，之后可保存到知识库 | [小记](docs/07-quick-note.md) |
 | 全局搜索 | 在标题和正文中搜索，可限定全部知识库、某个知识库或当前资源 | [搜索](docs/08-search.md) |
 | 回收站 | 还原、彻底删除、清空；清理不再被引用的图片和附件 | [回收站](docs/09-trash.md) |
-| 导入 | 复制导入 Markdown 文件夹、引用外部知识库、Lakebook 归档、单篇 md/txt/docx | [导入](docs/10-import.md) |
+| 导入 | 复制导入 Markdown 文件夹、引用外部知识库、Lakebook 归档、单篇 md/txt/docx；从系统直接用 Swift 打开 .md / .txt | [导入](docs/10-import.md) |
 | 导出 | 文档 Markdown ZIP（含图片）、PDF、Word，整库 ZIP | [导出](docs/11-export.md) |
 | 远端同步 | S3 / NFS / SMB 单向镜像；自动或手动；回收站删除后同步远端 | [远端同步](docs/12-remote-sync.md) |
 | 公开分享 | 把文档导出成 PDF 上传到分享桶，生成 1/3/7 天或永久的链接 | [远端同步](docs/12-remote-sync.md#11-分享文档pdf) |
 | 页面设置 | 全局默认行距、字号和打开模式（编辑/阅读），每篇文档可单独覆盖行距字号；不改写 Markdown | [编辑文档](docs/05-editing.md) |
 | 诊断日志 | 本机日志、三天保留、导出 ZIP 排错 | [设置与数据](docs/13-settings-and-data.md) |
-| 后台运行 | 关闭窗口后驻留菜单栏/通知区域，后台继续同步；从托盘真正退出 | [设置与数据](docs/13-settings-and-data.md#11-关闭窗口后台运行与退出) |
+| 后台运行 | 关闭窗口后驻留菜单栏/通知区域，后台继续同步；可在设置中选择关闭即退出 | [设置与数据](docs/13-settings-and-data.md#11-关闭窗口后台运行与退出) |
 
 ### 界面预览
 

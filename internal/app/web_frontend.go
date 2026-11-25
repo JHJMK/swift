@@ -72,7 +72,7 @@ func (a *app) resolveWebAsset(doc, ref string) (string, bool) {
 		ref = decoded
 	}
 	var abs string
-	if doc == "note" {
+	if doc == "note" || strings.HasPrefix(doc, "note:") {
 		ref = strings.TrimPrefix(ref, "./")
 		clean := path.Clean(ref)
 		if clean == "." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {

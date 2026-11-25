@@ -33,11 +33,29 @@ func Run() {
 	if diagnostics != nil {
 		defer diagnostics.Close()
 	}
+	if !mygo.App.RequestSingleInstanceLock() {
+		// Another Swift has the window: it was handed the files instead.
+		return
+	}
 	// Swift is light throughout: on a dark desktop its window chrome stays
 	// light too, as its pages are.
 	mygo.Theme.SetSource(mygo.ThemeLight)
 	a := newApp()
 	a.diagnostics = diagnostics
+	// A file opened with Swift, from the file manager or a launch argument,
+	// arrives here. It is opened as a temporary note, whose 保存到 keeps it
+	// in a knowledge base.
+	mygo.App.OnOpenFile(func(path string) {
+		mygo.RunOnMain(func() { a.openExternalFile(path) })
+	})
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		mygo.RunOnMain(func() {
+			a.showFromBackground()
+			for _, path := range externalFilesFromArgs(args, workingDir) {
+				a.openExternalFile(path)
+			}
+		})
+	})
 	// The document page is an embedded web page; its scheme and methods
 	// must be in place before the window exists.
 	a.setupWebSupport()
@@ -160,9 +178,17 @@ func Run() {
 				a.prepareQuit()
 				return
 			}
+			if !a.closesToBackground() {
+				a.prepareQuit()
+				mygo.App.Quit()
+				return
+			}
 			e.PreventDefault()
 			a.hideToBackground()
 		})
+		// Files that came with the launch can open now.
+		a.ready = true
+		a.openPendingFiles()
 		// Start after the window exists: the mirror's status repaints it.
 		a.startSync()
 		a.pruneShares()

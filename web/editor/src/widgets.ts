@@ -279,16 +279,24 @@ export class ImageWidget extends WidgetType {
     readonly block: boolean,
     readonly ref: string,
     readonly ctx: WidgetContext,
+    /** The indentation of a block image's line, kept as its offset. */
+    readonly indent = "",
   ) {
     super();
   }
 
   eq(other: ImageWidget): boolean {
-    return other.src === this.src && other.alt === this.alt && other.block === this.block && other.ref === this.ref;
+    return other.src === this.src && other.alt === this.alt && other.block === this.block &&
+      other.ref === this.ref && other.indent === this.indent;
   }
 
   toDOM(): HTMLElement {
     const wrap = el("span", this.block ? "swift-image-block" : "swift-image");
+    if (this.block && this.indent) {
+      // A block widget takes the whole line, leading spaces included. Draw
+      // them again so an indented picture keeps its offset.
+      wrap.appendChild(el("span", "swift-image-indent", this.indent));
+    }
     const img = el("img", "swift-image-el");
     img.alt = this.alt;
     img.loading = "lazy";

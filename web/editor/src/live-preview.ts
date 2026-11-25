@@ -695,31 +695,34 @@ function build(
       continue;
     }
 
-    // A line that is only an image becomes a block image.
-    const imageOnly = /^\s*!\[([^\]]*)\]\(([^)]+)\)\s*$/.exec(text);
+    // A line that is only an image becomes a block image, keeping the
+    // indentation typed before it.
+    const imageOnly = /^(\s*)!\[([^\]]*)\]\(([^)]+)\)\s*$/.exec(text);
     if (imageOnly && !isActive) {
-      const url = imageOnly[2].trim();
+      const indent = imageOnly[1];
+      const url = imageOnly[3].trim();
       const resolved = inlineAssetUrl(url) || options.assetUrl(url);
       if (resolved) {
         decos.push(
           Decoration.replace({
-            widget: new ImageWidget(resolved, imageOnly[1], line.from, true, url, ctx),
+            widget: new ImageWidget(resolved, imageOnly[2], line.from, true, url, ctx, indent),
             block: true,
           }).range(line.from, line.to),
         );
         continue;
       }
     }
-    const wikiImageOnly = /^\s*!\[\[([^\]]+)\]\]\s*$/.exec(text);
+    const wikiImageOnly = /^(\s*)!\[\[([^\]]+)\]\]\s*$/.exec(text);
     if (wikiImageOnly && !isActive) {
-      const inner = wikiImageOnly[1];
+      const indent = wikiImageOnly[1];
+      const inner = wikiImageOnly[2];
       const target = inner.split("|")[0].trim();
       const alias = inner.split("|")[1]?.trim() ?? "";
       if (isImageRef(target)) {
         const resolved = inlineAssetUrl(target) || options.assetUrl(target);
         decos.push(
           Decoration.replace({
-            widget: new ImageWidget(resolved, alias || target, line.from, true, target, ctx),
+            widget: new ImageWidget(resolved, alias || target, line.from, true, target, ctx, indent),
             block: true,
           }).range(line.from, line.to),
         );
