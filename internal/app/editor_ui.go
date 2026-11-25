@@ -14,15 +14,19 @@ import (
 // left, and the outline, preview, width and more actions on the right.
 func (a *app) docTopBar(c *ui.Context, doc *docState) {
 	t := c.Theme()
-	// With the tree collapsed the page header reaches the window's left
-	// edge, where the window controls sit over the page: start the header
-	// below them, and line its title up with the page's own big title.
+	// The window controls sit over the page: where they are on its side,
+	// start the header below them, and with the tree collapsed its title
+	// goes beside the controls on the left and in line with the page's own
+	// title.
 	top, left := float32(topInset+8), float32(20)
-	if a.treeCollapsed {
-		if bar := c.TitleBar(); bar.Left > 0 {
-			top = max(top, bar.Height+8)
-			left = 32
-		}
+	bar := c.TitleBar()
+	if a.treeCollapsed && bar.Left > 0 {
+		top = max(top, bar.Height+8)
+		left = 32
+	}
+	if bar.Right > 0 {
+		// Windows and desktops with the buttons at the top right.
+		top = max(top, bar.Height+8)
 	}
 	ui.Row(c).Padding(top, 20, 8, left).Gap(4).AlignItems(ui.Center).
 		Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
