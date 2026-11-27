@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -31,26 +30,6 @@ func TestSettingsValidateS3(t *testing.T) {
 	}
 }
 
-func TestSettingsValidateMount(t *testing.T) {
-	dir := t.TempDir()
-	good := Settings{Enabled: true, Provider: ProviderNFS, MountPath: dir}
-	if err := good.Validate(); err != nil {
-		t.Fatalf("valid mount: %v", err)
-	}
-	missing := Settings{Enabled: true, Provider: ProviderSMB, MountPath: dir + "/nope"}
-	if err := missing.Validate(); err == nil {
-		t.Fatal("a missing share was accepted")
-	}
-	file := dir + "/file"
-	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	notDir := Settings{Enabled: true, Provider: ProviderNFS, MountPath: file}
-	if err := notDir.Validate(); err == nil {
-		t.Fatal("a file as a share was accepted")
-	}
-}
-
 // Changing the region changes the Amazon endpoint, and so the remote the
 // manifest belongs to.
 func TestSettingsTargetFollowsRegion(t *testing.T) {
@@ -66,17 +45,30 @@ func TestSettingsTargetFollowsRegion(t *testing.T) {
 	}
 }
 
-// Colors of the mount path are trimmed, and a prefix's slashes go.
+// Spaces around the settings go, and a prefix's slashes do.
 func TestSettingsNormalized(t *testing.T) {
 	s := Settings{
 		Enabled: true, Provider: ProviderS3, Bucket: " notes ",
-		Prefix: "/vault/", MountPath: "  " + t.TempDir() + "  ",
+		Prefix: "/vault/",
 	}
 	n := s.Normalized()
 	if n.Bucket != "notes" || n.Prefix != "vault" {
 		t.Fatalf("normalized: %+v", n)
 	}
-	if strings.HasSuffix(n.MountPath, " ") {
-		t.Fatalf("mount path keeps spaces: %q", n.MountPath)
+}
+
+// A mirror of an earlier version to an NFS or SMB mount is turned off, as
+// only S3 is offered now.
+func TestSettingsMigratedFromShare(t *testing.T) {
+	for _, provider := range []Provider{"nfs", "smb"} {
+		s := Settings{Enabled: true, Provider: provider}
+		got := s.Migrated()
+		if got.Enabled || got.Provider != ProviderS3 {
+			t.Fatalf("%s migrated to %+v", provider, got)
+		}
+	}
+	s3 := Settings{Enabled: true, Provider: ProviderS3}
+	if got := s3.Migrated(); !got.Enabled || got.Provider != ProviderS3 {
+		t.Fatalf("S3 settings changed: %+v", got)
 	}
 }

@@ -12,19 +12,34 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"swift/internal/remote"
+	"swift/internal/remote/remotetest"
 )
 
-// applyTestSync turns on a one-way mirror into a temporary folder, as an
-// NFS or SMB mount would be, and waits for its first pass.
+// testSyncSettings are S3 settings a test can validate; the mirror itself
+// writes into a local folder, so no network is needed.
+func testSyncSettings() remote.Settings {
+	return remote.Settings{
+		Enabled:         true,
+		Provider:        remote.ProviderS3,
+		Endpoint:        "https://s3.example.com",
+		Bucket:          "notes",
+		AccessKey:       "key",
+		SecretKey:       "secret",
+		IntervalSeconds: 300,
+	}
+}
+
+// applyTestSync turns on a one-way mirror into a temporary folder and
+// waits for its first pass.
 func applyTestSync(t *testing.T, a *app) (string, *remote.Engine) {
 	t.Helper()
 	mirror := t.TempDir()
-	a.cfg.Sync = remote.Settings{
-		Enabled:         true,
-		Provider:        remote.ProviderNFS,
-		MountPath:       mirror,
-		IntervalSeconds: 300,
+	store, err := remotetest.New(mirror)
+	if err != nil {
+		t.Fatal(err)
 	}
+	a.testSyncStore = store
+	a.cfg.Sync = testSyncSettings()
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -59,11 +74,8 @@ func remoteMissing(t *testing.T, root, rel string) {
 // mirror with the saved settings.
 func TestSettingsRemoteSyncSection(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderNFS,
-		MountPath: t.TempDir(),
-	}
+	a.testSyncStore = mustTestStore(t)
+	a.cfg.Sync = testSyncSettings()
 	tt := ui.NewTester(a.view, 1180, 760)
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
@@ -72,7 +84,7 @@ func TestSettingsRemoteSyncSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"远端同步", "启用", "挂载点", "自动同步", "测试连接", "立即同步"} {
+	for _, want := range []string{"远端同步", "启用", "存储桶", "自动同步", "测试连接", "立即同步"} {
 		if !tt.HasText(want) {
 			t.Fatalf("settings lacks %q: %q", want, tt.Texts())
 		}
@@ -92,25 +104,41 @@ func TestSettingsRemoteSyncSection(t *testing.T) {
 // The saved settings come back with the app.
 func TestSyncSettingsPersist(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	mirror := t.TempDir()
-	a.cfg.Sync = remote.Settings{
-		Enabled:         true,
-		Provider:        remote.ProviderSMB,
-		MountPath:       mirror,
-		IntervalSeconds: 30,
-		Manual:          true,
-	}
+	a.testSyncStore = mustTestStore(t)
+	settings := testSyncSettings()
+	settings.IntervalSeconds = 30
+	settings.Manual = true
+	a.cfg.Sync = settings
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.stopSync)
 	loaded := loadConfig()
-	if !loaded.Sync.Enabled || loaded.Sync.Provider != remote.ProviderSMB {
+	if !loaded.Sync.Enabled || loaded.Sync.Provider != remote.ProviderS3 {
 		t.Fatalf("settings not saved: %+v", loaded.Sync)
 	}
-	if loaded.Sync.MountPath != mirror || loaded.Sync.IntervalSeconds != 30 || !loaded.Sync.Manual {
+	if loaded.Sync.Bucket != "notes" || loaded.Sync.AccessKey != "key" {
 		t.Fatalf("settings changed: %+v", loaded.Sync)
 	}
+	if loaded.Sync.IntervalSeconds != 30 || !loaded.Sync.Manual {
+		t.Fatalf("settings changed: %+v", loaded.Sync)
+	}
+}
+
+// mustTestStore mirrors into a temporary folder.
+func mustTestStore(t *testing.T) remote.Store {
+	t.Helper()
+	return mustTestStoreAt(t, t.TempDir())
+}
+
+// mustTestStoreAt mirrors into root.
+func mustTestStoreAt(t *testing.T, root string) remote.Store {
+	t.Helper()
+	store, err := remotetest.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 // A document uploaded once is uploaded again when it is edited later, and
@@ -239,16 +267,13 @@ func TestSyncDeletesFileRemovedOutsideApp(t *testing.T) {
 	remoteMissing(t, mirror, rel)
 }
 
-// Bad settings keep the old mirror running and say why in the window.
-func TestSyncSettingsRejectBadMount(t *testing.T) {
+// Bad S3 settings are refused, and no mirror starts.
+func TestSyncSettingsRejectMissingBucket(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderNFS,
-		MountPath: filepath.Join(t.TempDir(), "还没有这个目录"),
-	}
+	a.cfg.Sync = testSyncSettings()
+	a.cfg.Sync.Bucket = ""
 	if err := a.applySyncSettings(); err == nil {
-		t.Fatal("a missing mount was accepted")
+		t.Fatal("settings without a bucket were accepted")
 	}
 	if a.syncJob != nil {
 		t.Fatal("a job started for bad settings")
@@ -307,24 +332,6 @@ func TestPurgeTrashDeletesRemoteAsset(t *testing.T) {
 	remoteMissing(t, mirror, relAsset)
 }
 
-// A mirror folder inside the vault would copy itself, so it is refused.
-func TestSyncRejectsMountInsideVault(t *testing.T) {
-	a, root, _ := newTestApp(t)
-	mirror := filepath.Join(root, "远端")
-	if err := os.MkdirAll(mirror, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderNFS,
-		MountPath: mirror,
-	}
-	err := a.applySyncSettings()
-	if err == nil || !strings.Contains(err.Error(), "文档目录内部") {
-		t.Fatalf("error is %v", err)
-	}
-}
-
 // The trash window's purge enqueues the remote deletion on the sync job.
 func TestSyncPurgedQueuesRemoteDeletion(t *testing.T) {
 	a, _, rel := newTestApp(t)
@@ -380,8 +387,10 @@ func TestSettingsRemoteSyncS3Fields(t *testing.T) {
 			t.Fatalf("S3 settings lack %q: %q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("挂载点") {
-		t.Fatal("S3 settings show the NFS mount point")
+	for _, gone := range []string{"类型", "NFS", "SMB", "挂载点"} {
+		if tt.HasText(gone) {
+			t.Fatalf("settings still offer %q: %q", gone, tt.Texts())
+		}
 	}
 	a.settingsOpen = false
 	tt.Frame()
@@ -392,12 +401,10 @@ func TestSettingsRemoteSyncS3Fields(t *testing.T) {
 func TestManualSyncOnlyWhenAsked(t *testing.T) {
 	a, _, rel := newTestApp(t)
 	mirror := t.TempDir()
-	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderNFS,
-		MountPath: mirror,
-		Manual:    true,
-	}
+	a.testSyncStore = mustTestStoreAt(t, mirror)
+	settings := testSyncSettings()
+	settings.Manual = true
+	a.cfg.Sync = settings
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -467,12 +474,10 @@ func TestManualSyncFailurePopup(t *testing.T) {
 func TestManualSyncSettingsAndQuit(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	mirror := t.TempDir()
-	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderNFS,
-		MountPath: mirror,
-		Manual:    true,
-	}
+	a.testSyncStore = mustTestStoreAt(t, mirror)
+	settings := testSyncSettings()
+	settings.Manual = true
+	a.cfg.Sync = settings
 	tt := ui.NewTester(a.view, 1180, 760)
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
@@ -543,13 +548,10 @@ func TestSettingsScrollsWithoutScrollbar(t *testing.T) {
 // changed settings wait for the running sync and then restart.
 func TestSyncSettingsDoNotInterruptRunningSync(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	mirror := t.TempDir()
-	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderNFS,
-		MountPath: mirror,
-		Manual:    true,
-	}
+	a.testSyncStore = mustTestStore(t)
+	settings := testSyncSettings()
+	settings.Manual = true
+	a.cfg.Sync = settings
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}

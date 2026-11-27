@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 
 	"swift/internal/markdown"
+	"swift/internal/remote"
 )
 
 // docState is the document open in the editor.
@@ -235,7 +236,10 @@ type app struct {
 
 	// syncJob mirrors the vault to the remote while it runs, and
 	// syncNote is the message the sync settings show.
-	syncJob             *syncJob
+	syncJob *syncJob
+	// testSyncStore, when set by tests, is the store the mirror writes to
+	// instead of the S3 one the settings name.
+	testSyncStore       remote.Store
 	syncNote            syncNote
 	syncResult          *syncResultState
 	showSyncSecret      bool

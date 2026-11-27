@@ -14,7 +14,7 @@ Swift 把知识库式的内容管理和 Markdown 写作放在一起：知识库�
 - **知识库 + 目录树**：用知识库和目录管理多个主题；文档也可以有子文档，适合「主文档 + 补充材料」。
 - **舒服的中文写作**：实时预览、大纲、宽窄模式、查找替换、任务列表、代码块、表格和 Mermaid。
 - **该有的都有**：全局搜索、回收站、图片/附件管理、Lakebook 归档导入、Markdown/PDF/Word 导出。
-- **可控的远端备份**：把文档目录单向镜像到 S3、NFS 或 SMB，适合 NAS 和对象存储用户。
+- **可控的远端备份**：把文档目录单向镜像到 S3 或兼容 S3 的对象存储，适合异地备份。
 - **可撤回的公开分享**：把一篇文档导出成 PDF，生成带有效期的链接，到期自动失效，也可以随时撤销。
 - **纯 Go 桌面应用**：核心逻辑用 Go 编写，界面由 MyGo 原生渲染，文档编辑区使用系统 WebView；不依赖 Electron。
 - **隐私友好**：默认离线，不含遥测；诊断日志只保存在本机，仅保留三天。
@@ -32,8 +32,8 @@ Swift 把知识库式的内容管理和 Markdown 写作放在一起：知识库�
 | 回收站 | 还原、彻底删除、清空；清理不再被引用的图片和附件 | [回收站](docs/09-trash.md) |
 | 导入 | 复制导入 Markdown 文件夹、引用外部知识库、Lakebook 归档、单篇 md/txt/docx；从系统直接用 Swift 打开 .md / .txt | [导入](docs/10-import.md) |
 | 导出 | 文档 Markdown ZIP（含图片）、PDF、Word，整库 ZIP | [导出](docs/11-export.md) |
-| 远端同步 | S3 / NFS / SMB 单向镜像；自动或手动；回收站删除后同步远端 | [远端同步](docs/12-remote-sync.md) |
-| 公开分享 | 把文档导出成 PDF 上传到分享桶，生成 1/3/7 天或永久的链接 | [远端同步](docs/12-remote-sync.md#11-分享文档pdf) |
+| 远端同步 | S3 / S3 兼容存储单向镜像；自动或手动；回收站删除后同步远端 | [远端同步](docs/12-remote-sync.md) |
+| 公开分享 | 把文档导出成 PDF 上传到分享桶，生成 1/3/7 天或永久的链接 | [远端同步](docs/12-remote-sync.md#10-分享文档pdf) |
 | 页面设置 | 全局默认行距、字号和打开模式（编辑/阅读），每篇文档可单独覆盖行距字号；不改写 Markdown | [编辑文档](docs/05-editing.md) |
 | 诊断日志 | 本机日志、三天保留、导出 ZIP 排错 | [设置与数据](docs/13-settings-and-data.md) |
 | 后台运行 | 关闭窗口后驻留菜单栏/通知区域，后台继续同步；可在设置中选择关闭即退出 | [设置与数据](docs/13-settings-and-data.md#11-关闭窗口后台运行与退出) |
@@ -153,7 +153,7 @@ Windows 和 Linux 上把 `⌘` 换成 `Ctrl`。完整列表见[快捷键与技�
 | [09 回收站](docs/09-trash.md) | 还原、彻底删除、清空、资源清理 |
 | [10 导入](docs/10-import.md) | Markdown 文件夹、外部知识库、Lakebook、Word、TXT |
 | [11 导出](docs/11-export.md) | Markdown+图片、PDF、Word、整库 ZIP |
-| [12 远端同步](docs/12-remote-sync.md) | S3/NFS/SMB、自动/手动、删除语义和限制 |
+| [12 远端同步](docs/12-remote-sync.md) | S3、自动/手动、删除语义和限制 |
 | [13 设置与数据](docs/13-settings-and-data.md) | 迁移、备份、配置/日志位置、隐私 |
 | [14 快捷键与技巧](docs/14-shortcuts.md) | 快捷键、斜杠命令、鼠标操作和效率技巧 |
 | [15 常见问题](docs/15-faq.md) | 安装、写作、文件、搜索、导入导出、同步排错 |
@@ -167,7 +167,7 @@ Windows 和 Linux 上把 `⌘` 换成 `Ctrl`。完整列表见[快捷键与技�
 - **文档编辑器**：TypeScript + CodeMirror 6 + Vite，构建后嵌入 Go 二进制。
 - **图表**：Mermaid（Web 编辑器内置）。
 - **导入/导出**：Lakebook 归档解析、Markdown、DOCX、PDF。
-- **远端**：自行实现的 S3 Signature V4，以及 NFS/SMB 挂载目录。
+- **远端**：自行实现的 S3 Signature V4。
 
 ### 项目结构
 
@@ -176,7 +176,7 @@ main.go
 internal/
 ├── app/          # MyGo 窗口、菜单、视图、编辑器桥接、导入导出、同步
 ├── vault/        # 文档目录：树、读写、资源、回收站、搜索、外部知识库
-├── remote/       # S3 / NFS / SMB 单向镜像
+├── remote/       # S3 单向镜像
 ├── lakebook/     # Lakebook 归档解析与 HTML→Markdown
 └── markdown/     # 图片/链接引用重写
 web/editor/       # CodeMirror 编辑器源码（构建到 internal/app/webassets）
