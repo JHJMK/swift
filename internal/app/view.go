@@ -446,6 +446,11 @@ func (a *app) globalSidebar(c *ui.Context) {
 										a.exportKnowledgeBase(n)
 										a.update()
 									})
+									menuItem(c, iconCopy, "复制路径", func() {
+										a.rowMenu = ""
+										a.copyNodePath(n.Rel)
+										a.update()
+									})
 									menuItem(c, iconFolder, "在 Finder 中显示", func() {
 										a.rowMenu = ""
 										if p, err := a.vault.Abs(n.Rel); err == nil {
@@ -476,6 +481,11 @@ func (a *app) globalSidebar(c *ui.Context) {
 								menuItem(c, iconDownload, "导出", func() {
 									a.rowMenu = ""
 									a.exportKnowledgeBase(n)
+									a.update()
+								})
+								menuItem(c, iconCopy, "复制路径", func() {
+									a.rowMenu = ""
+									a.copyNodePath(n.Rel)
 									a.update()
 								})
 								menuItem(c, iconPin, "取消常用", func() {
@@ -876,6 +886,7 @@ func (a *app) nodeActions(n *Node) []nodeAction {
 			}
 		}},
 	)
+	acts = append(acts, nodeAction{label: "复制路径", icon: iconCopy, run: func() { a.copyNodePath(rel) }})
 	if a.clipboard != nil && a.canNest(n) {
 		acts = append(acts, nodeAction{label: "粘贴", icon: iconPaste, run: func() {
 			if d := a.findNode(rel); d != nil {
@@ -885,7 +896,6 @@ func (a *app) nodeActions(n *Node) []nodeAction {
 	}
 	if !n.IsDir {
 		acts = append(acts,
-			nodeAction{label: "复制文档路径", icon: iconCopy, run: func() { a.copyNodePath(rel) }},
 			nodeAction{label: "置顶文档", icon: iconPin, run: func() {
 				if d := a.findNode(rel); d != nil {
 					a.pinDoc(d)
@@ -1028,6 +1038,11 @@ func (a *app) folderView(c *ui.Context) {
 						a.update()
 					})
 				}
+				menuItem(c, iconCopy, "复制路径", func() {
+					a.moreMenuOpen = false
+					a.copyNodePath(n.Rel)
+					a.update()
+				})
 				menuItem(c, iconFolder, "在 Finder 中显示", func() {
 					a.moreMenuOpen = false
 					if p, err := a.vault.Abs(n.Rel); err == nil {

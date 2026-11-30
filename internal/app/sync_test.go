@@ -611,10 +611,13 @@ func TestSettingsRemoteSyncServerFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"类型", "自建服务", "服务地址", "访问令牌"} {
+	for _, want := range []string{"类型", "自建服务", "开发中", "服务地址", "访问令牌"} {
 		if !tt.HasText(want) {
 			t.Fatalf("server settings lack %q: %q", want, tt.Texts())
 		}
+	}
+	if tt.HasText("服务端需实现") {
+		t.Fatalf("server settings still show the interface note: %q", tt.Texts())
 	}
 	for _, gone := range []string{"存储桶", "Access Key", "Secret Key", "分享桶（可选）"} {
 		if tt.HasText(gone) {

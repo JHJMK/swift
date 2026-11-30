@@ -9,8 +9,8 @@ import {
   displayLang,
   parseFences,
   parseTables,
+  tableMarkdown,
   type Fence,
-  type TableBlock,
 } from "./markdown";
 import { cachedMermaidSvg } from "./mermaid";
 import { renumberOrderedFrom } from "./lists";
@@ -42,6 +42,28 @@ import {
   type WidgetContext,
 } from "./widgets";
 
+const indentGradients = new Map<number, string>();
+
+/** indentGradient draws exactly count dashes across a whole mark, one per
+ * leading space, with no tiling left over at the end. */
+function indentGradient(count: number): string {
+  const cached = indentGradients.get(count);
+  if (cached) return cached;
+  const step = 100 / count;
+  const parts: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const start = i * step;
+    const end = start + step * 0.45;
+    parts.push(
+      `var(--indent-dash) ${start}% ${end}%`,
+      `transparent ${end}% ${(i + 1) * step}%`,
+    );
+  }
+  const gradient = `linear-gradient(to right, ${parts.join(", ")})`;
+  indentGradients.set(count, gradient);
+  return gradient;
+}
+
 export interface LivePreviewOptions {
   docId: string;
   assetUrl(ref: string): string;
@@ -50,6 +72,9 @@ export interface LivePreviewOptions {
   openLink(url: string): void;
   reveal(pos: number): void;
   preview(): boolean;
+  /** editing is true only in the editable source view, not in preview or
+   * a read-only page. */
+  editing(): boolean;
 }
 
 export const reloadMermaid = StateEffect.define<null>();
@@ -171,6 +196,21 @@ function build(
       view.dispatch({ selection: { anchor: pos } });
       options.reveal(pos);
       view.focus();
+    },
+    focusEditor() {
+      viewRef?.focus();
+    },
+    commitTable(pos, table) {
+      if (options.preview()) return;
+      const view = viewRef;
+      if (!view) return;
+      const doc = view.state.doc;
+      const first = doc.lineAt(pos);
+      const last = doc.line(Math.min(first.number + (table.toLine - table.fromLine), doc.lines));
+      const indent = /^[ \t]*/.exec(first.text)?.[0] ?? "";
+      const text = tableMarkdown(table, indent);
+      if (doc.sliceString(first.from, last.to) === text) return;
+      view.dispatch({ changes: { from: first.from, to: last.to, insert: text } });
     },
   };
 
@@ -555,10 +595,7 @@ function build(
       fenceByLine.set(n, { fence, role });
     }
   }
-  const tableByLine = new Map<number, TableBlock>();
-  for (const table of tables) {
-    for (let n = table.fromLine; n <= table.toLine; n++) tableByLine.set(n, table);
-  }
+  const showIndent = options.editing();
 
   // Rendered embeds replace their whole block while the cursor is outside.
   for (const fence of fences) {
@@ -583,18 +620,19 @@ function build(
       }
     }
   }
+  // Tables are always rendered: their cells edit the Markdown in place,
+  // so the pipe source never needs to be shown. The range is atomic, which
+  // keeps the caret from wandering into the hidden source.
   for (const table of tables) {
-    let touched = false;
-    for (let n = table.fromLine; n <= table.toLine; n++) if (active.has(n)) touched = true;
-    if (touched) continue;
     const from = doc.line(table.fromLine + 1).from;
     const to = doc.line(table.toLine + 1).to;
     decos.push(
       Decoration.replace({
-        widget: new TableWidget(table, from, ctx),
+        widget: new TableWidget(table, from, ctx, options.editing()),
         block: true,
       }).range(from, to),
     );
+    atomicRanges.push(Decoration.mark({}).range(from, to));
     for (let n = table.fromLine; n <= table.toLine; n++) covered.add(n);
   }
 
@@ -642,6 +680,20 @@ function build(
     const text = line.text;
     const isActive = lineActive(active, n);
     const fenceInfo = fenceByLine.get(n);
+    // A faint dash in each leading space makes indentation visible without
+    // changing the text or its layout. Fences and rendered blocks have no
+    // such spaces to mark.
+    if (showIndent && (!fenceInfo || fenceInfo.role === "code")) {
+      const spaces = /^ +/.exec(text);
+      if (spaces) {
+        decos.push(
+          Decoration.mark({
+            class: "swift-indent-dash",
+            attributes: { style: `--indent-marks: ${indentGradient(spaces[0].length)}` },
+          }).range(line.from, line.from + spaces[0].length),
+        );
+      }
+    }
     if (fenceInfo) {
       const { fence, role } = fenceInfo;
       const activeBlock = active.has(fence.openLine) ||
@@ -681,12 +733,6 @@ function build(
           }).range(line.to),
         );
       }
-      continue;
-    }
-
-    if (tableByLine.has(n)) {
-      addLine(n, "swift-table-source");
-      inline(line.from, text, true);
       continue;
     }
 

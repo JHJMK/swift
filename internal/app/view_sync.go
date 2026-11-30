@@ -8,6 +8,10 @@ import (
 	"swift/internal/remote"
 )
 
+// syncHTTPLabel is how the app's own server is named while it is still
+// being built.
+const syncHTTPLabel = "自建服务（开发中…）"
+
 // syncSettingsSection is the remote sync part of the settings window.
 func (a *app) syncSettingsSection(c *ui.Context) {
 	t := c.Theme()
@@ -19,7 +23,7 @@ func (a *app) syncSettingsSection(c *ui.Context) {
 		ui.Text(c, "把文档目录单向镜像到远端：本地改动会自动上传，从回收站彻底删除的文档也会从远端删除。外部引用的知识库不参与同步。").
 			FontSize(12).TextColor(t.TextMuted)
 
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "启用").FontSize(13)
 			sw := ui.Switch(c, &s.Enabled)
 			if sw.Changed() {
@@ -31,7 +35,7 @@ func (a *app) syncSettingsSection(c *ui.Context) {
 			ui.Box(c).Width(10)
 			ui.Text(c, "类型").FontSize(13)
 			label := syncProviderLabel(s.Provider)
-			sel := ui.Select(c, &label, []string{"S3", "自建服务"}).Label("远端类型").Width(110)
+			sel := ui.Select(c, &label, []string{"S3", syncHTTPLabel}).Label("远端类型").Width(182)
 			if sel.Changed() {
 				s.Provider = syncProviderFromLabel(label)
 				a.update()
@@ -84,14 +88,14 @@ func (a *app) syncInput(c *ui.Context, label, placeholder string, value *string,
 // syncProviderLabel names a provider as the settings show it.
 func syncProviderLabel(provider remote.Provider) string {
 	if provider == remote.ProviderHTTP {
-		return "自建服务"
+		return syncHTTPLabel
 	}
 	return "S3"
 }
 
 // syncProviderFromLabel turns the settings' choice back into a provider.
 func syncProviderFromLabel(label string) remote.Provider {
-	if label == "自建服务" {
+	if label == syncHTTPLabel {
 		return remote.ProviderHTTP
 	}
 	return remote.ProviderS3
@@ -131,8 +135,6 @@ func (a *app) serverSyncFields(c *ui.Context) {
 				}
 			})
 		})
-		ui.Text(c, "服务端需实现 PUT / DELETE /v1/files/… 和 /v1/probe/…；完整接口见教程「自建同步服务接口」。").
-			FontSize(12).TextColor(t.TextMuted)
 	})
 }
 

@@ -177,6 +177,11 @@ func (a *app) kbCardMenu(c *ui.Context, n *Node) {
 		a.exportKnowledgeBase(n)
 		a.update()
 	})
+	menuItem(c, iconCopy, "复制路径", func() {
+		a.cardMenu = ""
+		a.copyNodePath(n.Rel)
+		a.update()
+	})
 	menuItem(c, iconFolder, "在 Finder 中显示", func() {
 		a.cardMenu = ""
 		if p, err := a.vault.Abs(n.Rel); err == nil {

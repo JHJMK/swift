@@ -458,6 +458,7 @@ function makeEditorState(doc: string): EditorState {
         openLink,
         reveal: revealPosition,
         preview: () => previewMode,
+        editing: () => !isReadOnly(),
       }),
       search({ top: true }),
       keymap.of([
@@ -925,6 +926,8 @@ function openDocument(payload: OpenPayload) {
   closeSearchPanel(view);
   current = payload;
   previewMode = Boolean(payload.previewMode);
+  // The initial decoration build reads the mode, before setReadOnly runs.
+  readOnly = Boolean(payload.readOnly);
   docId = payload.id;
   currentMarkdown = payload.content;
   dirty = false;
@@ -1073,7 +1076,10 @@ function reloadDocument(payload: ReloadPayload) {
   toast("已从磁盘更新");
 }
 
-function insertText(text: string, opts: { block?: boolean; atCursor?: boolean } = {}) {
+function insertText(
+  text: string,
+  opts: { block?: boolean; atCursor?: boolean; cursor?: (insert: string) => number } = {},
+) {
   if (isReadOnly()) return;
   const { from, to } = view.state.selection.main;
   // Windows clipboards write CRLF; the page, like every document, reads
@@ -1087,10 +1093,29 @@ function insertText(text: string, opts: { block?: boolean; atCursor?: boolean } 
   }
   view.dispatch({
     changes: { from, to, insert },
-    selection: { anchor: from + insert.length },
+    selection: { anchor: from + (opts.cursor ? opts.cursor(insert) : insert.length) },
     scrollIntoView: true,
   });
   view.focus();
+}
+
+/** insertCodeBlock inserts a fenced block with the caret on its empty
+ * body line, ready for code. */
+function insertCodeBlock(): void {
+  insertText("```\n\n```", {
+    block: true,
+    cursor: (insert) => {
+      const open = insert.indexOf("```");
+      const next = insert.indexOf("\n", open);
+      return next < 0 ? insert.length : next + 1;
+    },
+  });
+}
+
+/** insertTable inserts a two-column table and the blank line after it,
+ * which keeps the caret outside: the table shows rendered at once. */
+function insertTable(): void {
+  insertText("| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n", { block: true });
 }
 
 function wrapSelection(before: string, after = before) {
@@ -1986,12 +2011,8 @@ function buildToolbar() {
   els.toolbar.appendChild(toolbarSeparator());
 
   group(
-    toolbarButton("codeblock", "代码块", toolbarIcon("codeblock"), () => {
-      insertText("```\n\n```", { block: true });
-    }),
-    toolbarButton("table", "表格", toolbarIcon("table"), () => {
-      insertText("| 列 1 | 列 2 |\n| --- | --- |\n|  |  |", { block: true });
-    }),
+    toolbarButton("codeblock", "代码块", toolbarIcon("codeblock"), insertCodeBlock),
+    toolbarButton("table", "表格", toolbarIcon("table"), insertTable),
     toolbarButton("mermaid", "Mermaid 图表", toolbarIcon("mermaid"), () => {
       insertText("```mermaid\nflowchart LR\n    A[开始] --> B[结束]\n```", { block: true });
     }),
@@ -2296,12 +2317,12 @@ function slashCommands(): SlashItem[] {
     {
       label: "代码块",
       hint: "围栏代码块",
-      run: () => insertText("```\n\n```", { block: true }),
+      run: insertCodeBlock,
     },
     {
       label: "表格",
       hint: "两列表格",
-      run: () => insertText("| 列 1 | 列 2 |\n| --- | --- |\n|  |  |", { block: true }),
+      run: insertTable,
     },
     {
       label: "Mermaid 图表",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseFences, parseTables, tableOnly } from "../src/markdown.ts";
+import { parseFences, parseTables, tableMarkdown, tableOnly } from "../src/markdown.ts";
 
 test("parses a long table without backtracking over every row", () => {
   const lines = ["| Metric | Task | Value | Unit |", "|---:|---:|---:|---:|"];
@@ -27,4 +27,19 @@ test("accepts delimiter cells with colons and spaces", () => {
   const tables = parseTables(lines, parseFences(lines));
   assert.equal(tables.length, 1);
   assert.deepEqual(tables[0].align, ["left", "center", "right"]);
+});
+
+test("writes a table back with escaped cells and preserved alignment", () => {
+  const table = {
+    fromLine: 0,
+    toLine: 2,
+    header: ["A", "B"],
+    align: ["left", "right"] as Array<"left" | "center" | "right" | "default">,
+    rows: [["a|b", "c\\d"]],
+  };
+  assert.equal(
+    tableMarkdown(table),
+    "| A | B |\n| :--- | ---: |\n| a\\|b | c\\\\d |",
+  );
+  assert.equal(tableMarkdown(table, "  "), "  | A | B |\n  | :--- | ---: |\n  | a\\|b | c\\\\d |");
 });

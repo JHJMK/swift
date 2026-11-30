@@ -1857,7 +1857,7 @@ func (a *app) nodePath(rel string) (string, bool) {
 	return p, true
 }
 
-// copyNodePath puts a document's absolute path on the clipboard.
+// copyNodePath puts a node's absolute path on the clipboard.
 func (a *app) copyNodePath(rel string) {
 	p, ok := a.nodePath(rel)
 	if !ok {
