@@ -472,6 +472,38 @@ func (a *app) pageDisplaySettingsSection(c *ui.Context) {
 				})
 			}
 		})
+
+		// These two belong to the editor itself, not to a document, so
+		// every page uses them and the document page cannot override them.
+		ui.Text(c, "缩进标记").FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(6).Children(func() {
+			choice("显示", a.showIndentMarks(), func() {
+				if err := a.saveIndentMarks(true); err != nil {
+					a.setError(err)
+				}
+			})
+			choice("隐藏", !a.showIndentMarks(), func() {
+				if err := a.saveIndentMarks(false); err != nil {
+					a.setError(err)
+				}
+			})
+		})
+		ui.Text(c, "在编辑模式下，每行行首的每个空格画一条浅色短横线；代码块内不画。").
+			FontSize(12).TextColor(t.TextMuted)
+
+		ui.Text(c, "Tab 宽度").FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(6).Children(func() {
+			for _, size := range []int{2, 4, 8} {
+				size := size
+				choice(fmt.Sprintf("%d 空格", size), a.tabSize() == size, func() {
+					if err := a.saveTabSize(size); err != nil {
+						a.setError(err)
+					}
+				})
+			}
+		})
+		ui.Text(c, "Tab 和 Shift+Tab 一次缩进几个空格，正文里的制表符也按这个宽度显示。").
+			FontSize(12).TextColor(t.TextMuted)
 	})
 }
 

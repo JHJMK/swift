@@ -75,6 +75,9 @@ export interface LivePreviewOptions {
   /** editing is true only in the editable source view, not in preview or
    * a read-only page. */
   editing(): boolean;
+  /** indentMarks draws a dash on each leading space outside code blocks,
+   * as the settings say. */
+  indentMarks(): boolean;
 }
 
 export const reloadMermaid = StateEffect.define<null>();
@@ -595,7 +598,7 @@ function build(
       fenceByLine.set(n, { fence, role });
     }
   }
-  const showIndent = options.editing();
+  const showIndent = options.editing() && options.indentMarks();
 
   // Rendered embeds replace their whole block while the cursor is outside.
   for (const fence of fences) {
@@ -681,9 +684,10 @@ function build(
     const isActive = lineActive(active, n);
     const fenceInfo = fenceByLine.get(n);
     // A faint dash in each leading space makes indentation visible without
-    // changing the text or its layout. Fences and rendered blocks have no
-    // such spaces to mark.
-    if (showIndent && (!fenceInfo || fenceInfo.role === "code")) {
+    // changing the text or its layout. Code blocks keep their own
+    // indentation, as written, so their lines and rendered blocks are not
+    // marked.
+    if (showIndent && !fenceInfo) {
       const spaces = /^ +/.exec(text);
       if (spaces) {
         decos.push(

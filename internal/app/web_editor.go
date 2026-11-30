@@ -37,6 +37,8 @@ type webEditorOpen struct {
 	FontSize          float32 `json:"fontSize"`
 	LineHeight        float32 `json:"lineHeight"`
 	ReadableLineWidth bool    `json:"readableLineWidth"`
+	IndentMarks       bool    `json:"indentMarks"`
+	TabSize           int     `json:"tabSize"`
 	OutlineOpen       bool    `json:"outlineOpen"`
 	OutlineWidth      float32 `json:"outlineWidth"`
 	FocusTitle        bool    `json:"focusTitle,omitempty"`
@@ -53,6 +55,8 @@ type webEditorSettings struct {
 	FontSize          float32 `json:"fontSize"`
 	LineHeight        float32 `json:"lineHeight"`
 	ReadableLineWidth bool    `json:"readableLineWidth"`
+	IndentMarks       bool    `json:"indentMarks"`
+	TabSize           int     `json:"tabSize"`
 }
 
 type webEditorCommand struct {
@@ -329,6 +333,8 @@ func (a *app) webOpenPayload() webEditorOpen {
 		FontSize:          fontSize,
 		LineHeight:        lineHeight,
 		ReadableLineWidth: a.narrowMode,
+		IndentMarks:       a.showIndentMarks(),
+		TabSize:           a.tabSize(),
 		OutlineOpen:       a.outlineOpen,
 		OutlineWidth:      a.outlineWidth(),
 		FocusTitle:        untitledTitle(doc.Title) && doc.TitleDraft == "" && !doc.ReadOnly && !a.previewMode,
@@ -353,6 +359,8 @@ func (a *app) sendWebSettings() {
 		FontSize:          fontSize,
 		LineHeight:        lineHeight,
 		ReadableLineWidth: a.narrowMode,
+		IndentMarks:       a.showIndentMarks(),
+		TabSize:           a.tabSize(),
 	})
 }
 

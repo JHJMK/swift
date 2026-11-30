@@ -22,6 +22,12 @@ type Config struct {
 	// OpenInPreview shows a document as a reader when it opens, without
 	// the editor, as the preview button does.
 	OpenInPreview bool `json:"openInPreview,omitempty"`
+	// HideIndentMarks keeps the page from drawing a short dash on each
+	// leading space outside code blocks.
+	HideIndentMarks bool `json:"hideIndentMarks,omitempty"`
+	// TabSize is how many spaces the page indents by Tab, and how wide a
+	// literal tab is drawn. Zero means two.
+	TabSize int `json:"tabSize,omitempty"`
 	// CloseBehavior is what the window's close button does: "" or
 	// closeToBackground hides the window, closeToQuit quits Swift.
 	CloseBehavior string `json:"closeBehavior,omitempty"`
@@ -47,6 +53,10 @@ const (
 
 	defaultPageLineHeight = float32(1.75)
 	defaultPageFontSize   = float32(16)
+
+	defaultTabSize = 2
+	minTabSize     = 2
+	maxTabSize     = 8
 )
 
 // What the close button does, as Config.CloseBehavior keeps it.
@@ -133,6 +143,50 @@ func (a *app) saveCloseBehavior(behavior string) error {
 	}
 	a.cfg.CloseBehavior = behavior
 	return saveConfig(a.cfg)
+}
+
+// showIndentMarks reports whether the page draws a short dash on each
+// leading space outside code blocks.
+func (a *app) showIndentMarks() bool {
+	return a.cfg == nil || !a.cfg.HideIndentMarks
+}
+
+// saveIndentMarks stores whether the page draws those dashes.
+func (a *app) saveIndentMarks(show bool) error {
+	if a.cfg == nil || a.cfg.HideIndentMarks == !show {
+		return nil
+	}
+	a.cfg.HideIndentMarks = !show
+	if err := saveConfig(a.cfg); err != nil {
+		return err
+	}
+	a.sendWebSettings()
+	return nil
+}
+
+// tabSize is how many spaces the page indents by Tab.
+func (a *app) tabSize() int {
+	if a.cfg == nil || a.cfg.TabSize <= 0 {
+		return defaultTabSize
+	}
+	return min(max(a.cfg.TabSize, minTabSize), maxTabSize)
+}
+
+// saveTabSize stores how many spaces the page indents by Tab.
+func (a *app) saveTabSize(size int) error {
+	if a.cfg == nil {
+		return nil
+	}
+	size = min(max(size, minTabSize), maxTabSize)
+	if a.cfg.TabSize == size {
+		return nil
+	}
+	a.cfg.TabSize = size
+	if err := saveConfig(a.cfg); err != nil {
+		return err
+	}
+	a.sendWebSettings()
+	return nil
 }
 
 func (a *app) outlineWidth() float32 {

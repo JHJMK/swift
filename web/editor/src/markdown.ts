@@ -349,6 +349,18 @@ export function outlineHeadings(lines: string[], fences: Fence[]): OutlineHeadin
   return out;
 }
 
+/** outlineIndexAt is the heading the position is in: the last one that
+ * starts at or before it, or -1 for a page without headings. */
+export function outlineIndexAt(headings: OutlineHeading[], pos: number): number {
+  if (headings.length === 0) return -1;
+  let active = 0;
+  for (let i = 0; i < headings.length; i++) {
+    if (headings[i].offset <= pos) active = i;
+    else break;
+  }
+  return active;
+}
+
 /** countWords counts Han characters and runs of Latin letters or digits. */
 export function countWords(text: string): number {
   let count = 0;

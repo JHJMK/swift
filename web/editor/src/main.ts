@@ -1,6 +1,6 @@
 import "./obsidian.css";
 
-import { EditorState, Compartment, Prec } from "@codemirror/state";
+import { EditorState, Compartment, Prec, StateEffect, type Extension } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -23,6 +23,7 @@ import {
   HighlightStyle,
   bracketMatching,
   indentOnInput,
+  indentUnit,
   syntaxHighlighting,
   syntaxTree,
 } from "@codemirror/language";
@@ -46,6 +47,7 @@ import {
   fenceAt,
   fencedCodeBlock,
   outlineHeadings,
+  outlineIndexAt,
   parseFences,
   tableOnly,
 } from "./markdown";
@@ -151,7 +153,21 @@ const settings = {
   fontSize: 16,
   lineHeight: 1.75,
   readableLineWidth: false,
+  indentMarks: true,
+  tabSize: 2,
 };
+
+/** clampTabSize keeps Tab width within the range the settings offer. */
+function clampTabSize(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 2;
+  return Math.min(Math.max(Math.round(value), 2), 8);
+}
+
+/** indentExtensions make Tab indent by the settings' number of spaces, and
+ * draw a literal tab that wide, as the app's 文档显示 settings say. */
+function indentExtensions(): Extension[] {
+  return [EditorState.tabSize.of(settings.tabSize), indentUnit.of(" ".repeat(settings.tabSize))];
+}
 
 const bridge: MyGoBridge = window.mygo ?? createMockBridge();
 installDiagnostics(bridge, SERVICE);
@@ -203,6 +219,7 @@ turndown.addRule("table", {
 });
 
 const saveCompartment = new Compartment();
+const indentCompartment = new Compartment();
 
 function copyText(text: string) {
   void (async () => {
@@ -405,7 +422,7 @@ function makeEditorState(doc: string): EditorState {
       rectangularSelection(),
       crosshairCursor(),
       EditorView.lineWrapping,
-      EditorState.tabSize.of(4),
+      indentCompartment.of(indentExtensions()),
       EditorState.phrases.of({
         Find: "查找",
         Replace: "替换",
@@ -459,6 +476,7 @@ function makeEditorState(doc: string): EditorState {
         reveal: revealPosition,
         preview: () => previewMode,
         editing: () => !isReadOnly(),
+        indentMarks: () => settings.indentMarks,
       }),
       search({ top: true }),
       keymap.of([
@@ -707,8 +725,25 @@ window.addEventListener(
     if (!holdingCodeFences) return;
     window.setTimeout(() => {
       if (!view.state.selection.main.empty) return;
+      // Releasing the hold shows the ``` lines of the block the click
+      // entered. They take more room than the spacers they replace, so the
+      // code below moves down by about a line, which would leave the caret
+      // under the next line instead of under the pointer. Scroll by the
+      // same amount, so the line the reader clicked stays where it was.
+      const head = view.state.selection.main.head;
+      const before = view.coordsAtPos(head)?.top ?? null;
       holdingCodeFences = false;
       view.dispatch({ effects: holdCodeFences.of(false) });
+      if (before === null) return;
+      view.requestMeasure({
+        read(v) {
+          const coords = v.coordsAtPos(head);
+          return coords ? coords.top - before : 0;
+        },
+        write(delta) {
+          if (Math.abs(delta) > 0.5) els.scroller.scrollTop += delta;
+        },
+      });
     }, 0);
   },
   true,
@@ -899,12 +934,25 @@ function applySettings(settingsValue: SettingsPayload) {
   settings.fontSize = settingsValue.fontSize > 0 ? settingsValue.fontSize : 16;
   settings.lineHeight = settingsValue.lineHeight > 0 ? settingsValue.lineHeight : 1.5;
   settings.readableLineWidth = settingsValue.readableLineWidth;
+  const tabSize = clampTabSize(settingsValue.tabSize);
+  const tabChanged = tabSize !== settings.tabSize;
+  const marksChanged = settingsValue.indentMarks !== settings.indentMarks;
+  settings.indentMarks = settingsValue.indentMarks;
+  settings.tabSize = tabSize;
   document.documentElement.style.setProperty("--font-text-size", `${settings.fontSize}px`);
   document.documentElement.style.setProperty("--line-height-normal", String(settings.lineHeight));
   els.page.classList.toggle("is-readable-line-width", settings.readableLineWidth);
+  if (typeof view === "undefined") return;
   // A new font size or line height moves every line; measure again so the
   // caret and clicks stay on the text.
-  if (typeof view !== "undefined") view.requestMeasure();
+  view.requestMeasure();
+  // The tab and indent width are part of the state, so replace them there;
+  // the indent marks are drawn by the decorations, which rebuild on
+  // refreshPreview.
+  const effects: StateEffect<unknown>[] = [];
+  if (tabChanged) effects.push(indentCompartment.reconfigure(indentExtensions()));
+  if (marksChanged) effects.push(refreshPreview.of(null));
+  if (effects.length > 0) view.dispatch({ effects });
 }
 
 function clampOutlineWidth(width: number): number {
@@ -935,6 +983,8 @@ function openDocument(payload: OpenPayload) {
     fontSize: payload.fontSize,
     lineHeight: payload.lineHeight,
     readableLineWidth: payload.readableLineWidth,
+    indentMarks: payload.indentMarks,
+    tabSize: payload.tabSize,
   });
   setTitle(payload.title);
   const modeText = previewMode ? "预览" : payload.readOnly ? "只读" : "已保存";
@@ -2224,17 +2274,72 @@ els.title.addEventListener("paste", (event) => {
 
 // ---------------------------------------------------------------- outline
 
+// outlineItems are the headings the outline was last built from.
+let outlineItems: OutlineHeading[] = [];
+let outlineActiveRaf = 0;
+
+/** topLineAt is the document position at the top of the page's viewport.
+ * What is drawn there is exact; a page whose lines are not laid out yet
+ * (the window is hidden, or the page just jumped) falls back to the
+ * heights the editor has, which are the measured ones above the page. */
+function topLineAt(): number {
+  const rect = els.scroller.getBoundingClientRect();
+  const y = rect.top + 80;
+  const at = view.posAtCoords({ x: rect.left + 40, y });
+  if (at !== null) return at;
+  let lowest = 0;
+  for (const heading of outlineItems) {
+    const pos = Math.min(heading.offset, view.state.doc.length);
+    if (view.documentTop + view.lineBlockAt(pos).top > y) break;
+    lowest = pos;
+  }
+  return lowest;
+}
+
+/** activeOutlineIndex is the heading the page has been scrolled to: the
+ * last one that starts above the top of the page. */
+function activeOutlineIndex(): number {
+  return outlineIndexAt(outlineItems, topLineAt());
+}
+
+/** syncOutlineActive marks the heading the page has scrolled to and keeps
+ * it in sight inside the outline, which scrolls on its own. */
+function syncOutlineActive() {
+  if (els.outline.hidden) return;
+  const items = els.outlineList.children;
+  if (items.length === 0) return;
+  const active = activeOutlineIndex();
+  for (let i = 0; i < items.length; i++) {
+    items[i].classList.toggle("is-active", i === active);
+  }
+  const item = items[active];
+  if (!(item instanceof HTMLElement)) return;
+  const pad = 10;
+  const top = item.offsetTop;
+  const bottom = top + item.offsetHeight;
+  if (top < els.outline.scrollTop + pad) {
+    els.outline.scrollTop = top - pad;
+  } else if (bottom > els.outline.scrollTop + els.outline.clientHeight - pad) {
+    els.outline.scrollTop = bottom - els.outline.clientHeight + pad;
+  }
+}
+
+/** queueOutlineActive syncs the outline once per frame while scrolling. */
+function queueOutlineActive() {
+  if (outlineActiveRaf) return;
+  outlineActiveRaf = window.requestAnimationFrame(() => {
+    outlineActiveRaf = 0;
+    syncOutlineActive();
+  });
+}
+
 function renderOutline() {
   if (!current) return;
   if (els.outline.hidden) return;
   const lines = currentMarkdown.split("\n");
   const fences = parseFences(lines);
   const headings = outlineHeadings(lines, fences);
-  const activeLine = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
-  let currentHeading: OutlineHeading | null = null;
-  for (const heading of headings) {
-    if (heading.line <= activeLine) currentHeading = heading;
-  }
+  outlineItems = headings;
   els.outlineList.replaceChildren();
   if (headings.length === 0) {
     const empty = document.createElement("div");
@@ -2248,7 +2353,6 @@ function renderOutline() {
     item.type = "button";
     item.className = `outline-item outline-level-${heading.level}`;
     item.textContent = heading.text;
-    if (currentHeading === heading) item.classList.add("is-active");
     item.addEventListener("click", () => {
       const line = view.state.doc.line(Math.min(heading.line + 1, view.state.doc.lines));
       view.dispatch({ selection: { anchor: line.from } });
@@ -2257,6 +2361,7 @@ function renderOutline() {
     });
     els.outlineList.appendChild(item);
   }
+  syncOutlineActive();
 }
 
 function setOutlineOpen(open: boolean) {
@@ -2472,6 +2577,7 @@ els.scroller.addEventListener(
   () => {
     closeBlockMenu();
     queueScrollPosition();
+    queueOutlineActive();
   },
   { passive: true },
 );
@@ -2695,6 +2801,8 @@ flowchart LR
       fontSize: 16,
       lineHeight: 1.75,
       readableLineWidth: false,
+      indentMarks: true,
+      tabSize: 2,
       outlineOpen: false,
       outlineWidth: 240,
       savedAt: "",
