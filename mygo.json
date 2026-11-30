@@ -2,7 +2,14 @@
   "name": "Swift",
   "slug": "swift",
   "identifier": "com.jjk.swift",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "icon": "internal/app/icon/swift.png",
-  "out": "build"
+  "out": "build",
+  "fileAssociations": [
+    {
+      "ext": ["md", "markdown", "txt"],
+      "name": "Markdown 与文本",
+      "role": "Editor"
+    }
+  ]
 }

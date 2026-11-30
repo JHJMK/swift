@@ -291,6 +291,29 @@ export function parseTables(lines: string[], fences: Fence[]): TableBlock[] {
   return out;
 }
 
+/** tableMarkdown writes a table back in GitHub's pipe syntax, escaping
+ * the characters a cell cannot hold literally. */
+export function tableMarkdown(table: TableBlock, indent = ""): string {
+  const cell = (value: string) =>
+    value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+  const header = table.header.map(cell);
+  let width = Math.max(header.length, table.align.length);
+  for (const row of table.rows) width = Math.max(width, row.length);
+  while (header.length < width) header.push("");
+  const align = (value: TableBlock["align"][number]) =>
+    value === "left" ? ":---" : value === "center" ? ":---:" : value === "right" ? "---:" : "---";
+  const delimiter = Array.from({ length: width }, (_, i) => align(table.align[i] ?? "default"));
+  const lines = [
+    `${indent}| ${header.join(" | ")} |`,
+    `${indent}| ${delimiter.join(" | ")} |`,
+  ];
+  for (const row of table.rows) {
+    const cells = Array.from({ length: width }, (_, i) => cell(row[i] ?? ""));
+    lines.push(`${indent}| ${cells.join(" | ")} |`);
+  }
+  return lines.join("\n");
+}
+
 /** tableOnly returns the table when a document holds nothing else, so
  * its page can open with the caret after it and the table rendered. */
 export function tableOnly(lines: string[], fences: Fence[]): TableBlock | null {

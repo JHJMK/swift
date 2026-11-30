@@ -14,7 +14,21 @@ import (
 // left, and the outline, preview, width and more actions on the right.
 func (a *app) docTopBar(c *ui.Context, doc *docState) {
 	t := c.Theme()
-	ui.Row(c).Padding(topInset+8, 20, 8, 20).Gap(4).AlignItems(ui.Center).
+	// The window controls sit over the page: where they are on its side,
+	// start the header below them, and with the tree collapsed its title
+	// goes beside the controls on the left and in line with the page's own
+	// title.
+	top, left := float32(topInset+8), float32(20)
+	bar := c.TitleBar()
+	if a.treeCollapsed && bar.Left > 0 {
+		top = max(top, bar.Height+8)
+		left = 32
+	}
+	if bar.Right > 0 {
+		// Windows and desktops with the buttons at the top right.
+		top = max(top, bar.Height+8)
+	}
+	ui.Row(c).Padding(top, 20, 8, left).Gap(4).AlignItems(ui.Center).
 		Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		DragWindow().Children(func() {
 		ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
@@ -22,7 +36,7 @@ func (a *app) docTopBar(c *ui.Context, doc *docState) {
 			if title == "" {
 				title = "未命名"
 			}
-			if doc.Note {
+			if doc.Note && !doc.Temp {
 				title = "小记"
 			}
 			ui.Text(c, title).FontSize(15).Bold().SingleLine()
@@ -35,7 +49,10 @@ func (a *app) docTopBar(c *ui.Context, doc *docState) {
 			if a.vault.IsExternal(doc.Rel) {
 				status += " · 外部引用"
 			}
-			if doc.Note {
+			switch {
+			case doc.Temp:
+				status = "临时 · " + status
+			case doc.Note:
 				status = "小记 · " + status
 			}
 			ui.Text(c, status).FontSize(12).TextColor(t.TextMuted).SingleLine()

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"swift/internal/remote/remotetest"
 )
 
 // countingStore records what the engine asked the remote to do.
@@ -72,7 +74,7 @@ func mustNotExist(t *testing.T, root, rel string) {
 
 func newEngineForTest(t *testing.T, vault, mirror string, held *[]string) (*Engine, *countingStore) {
 	t.Helper()
-	dir, err := NewDirStore(mirror, ProviderNFS)
+	dir, err := remotetest.New(mirror)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +276,7 @@ func TestEngineNewTargetUploadsAgain(t *testing.T) {
 	vault, mirror := t.TempDir(), t.TempDir()
 	writeTestFile(t, vault, "库/文档.md", "内容\n", time.Now())
 	state := filepath.Join(vault, ".swift", "sync-state.json")
-	dir, err := NewDirStore(mirror, ProviderNFS)
+	dir, err := remotetest.New(mirror)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +289,7 @@ func TestEngineNewTargetUploadsAgain(t *testing.T) {
 	}
 
 	other := t.TempDir()
-	otherDir, err := NewDirStore(other, ProviderSMB)
+	otherDir, err := remotetest.New(other)
 	if err != nil {
 		t.Fatal(err)
 	}

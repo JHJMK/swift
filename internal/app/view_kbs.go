@@ -10,10 +10,12 @@ import (
 func (a *app) allKBsView(c *ui.Context) {
 	t := c.Theme()
 	kbs, docs := a.counts()
+	// Below the window controls, whose height the desktop decides.
+	top := max(float32(40), c.TitleBar().Height+8)
 	ui.Column(c).Fill().Children(func() {
 		ui.Box(c).Absolute().Left(0).Top(0).Right(0).Height(c.TitleBar().Height).DragWindow()
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).FillWidth().Padding(40, 44).Gap(22).Children(func() {
+			ui.Column(c).FillWidth().Padding(top, 44).Gap(22).Children(func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Gap(4).Grow(1).Children(func() {
 						ui.Text(c, "知识库").FontSize(28).Bold()
@@ -173,6 +175,11 @@ func (a *app) kbCardMenu(c *ui.Context, n *Node) {
 	menuItem(c, iconDownload, "导出", func() {
 		a.cardMenu = ""
 		a.exportKnowledgeBase(n)
+		a.update()
+	})
+	menuItem(c, iconCopy, "复制路径", func() {
+		a.cardMenu = ""
+		a.copyNodePath(n.Rel)
 		a.update()
 	})
 	menuItem(c, iconFolder, "在 Finder 中显示", func() {

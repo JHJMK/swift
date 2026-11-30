@@ -18,6 +18,9 @@ func (a *app) editorView(c *ui.Context) {
 	doc := a.doc
 	ui.Column(c).Fill().Children(func() {
 		a.docTopBar(c, doc)
+		if doc.Note {
+			a.noteTabsBar(c)
+		}
 		if !doc.ReadOnly && !a.previewMode {
 			a.editorToolbar(c, doc)
 		}
@@ -141,9 +144,74 @@ func (a *app) webEditorView(c *ui.Context) {
 	doc := a.doc
 	ui.Column(c).Fill().Children(func() {
 		a.docTopBar(c, doc)
+		if doc.Note {
+			a.noteTabsBar(c)
+		}
 		ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			ui.WebView(c, a.webView).Grow(1)
 		})
+	})
+}
+
+// noteTabsBar is the row of tabs over the quick note: the quick note
+// itself, then the Markdown files opened from outside the vault.
+func (a *app) noteTabsBar(c *ui.Context) {
+	t := c.Theme()
+	a.loadNoteTabs()
+	if len(a.noteTabs) == 0 {
+		return
+	}
+	ui.Row(c).FillWidth().Height(38).Padding(0, 10).AlignItems(ui.Center).
+		Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.ScrollHorizontal(c).Height(38).Grow(1).Gap(2).AlignItems(ui.Center).Children(func() {
+				for i := range a.noteTabs {
+					a.noteTab(c, i)
+				}
+			})
+		})
+}
+
+// noteTab draws one tab. Its label switches the tab; the file tabs also
+// have a button that closes them.
+func (a *app) noteTab(c *ui.Context, index int) {
+	t := c.Theme()
+	active := index == a.noteActive
+	tab := ui.Row(c).Height(28).Padding(3, 6).Gap(2).Radius(6).AlignItems(ui.Center)
+	switch {
+	case active:
+		tab.Background(t.Accent.Alpha(0.12))
+	case tab.Hovered():
+		tab.Background(ui.Hex(hoverBg))
+	}
+	tab.Children(func() {
+		label := ui.Row(c).Padding(2, 4).Gap(6).Radius(4).AlignItems(ui.Center).
+			OnClick(func() { a.openNoteTab(index) })
+		label.Children(func() {
+			if index > 0 {
+				color := t.TextMuted
+				if active {
+					color = t.Accent
+				}
+				ui.Icon(c, iconFileTab).FontSize(12).TextColor(color)
+			}
+			title := ui.Text(c, a.noteTabTitle(index)).FontSize(13).SingleLine().MaxWidth(180)
+			if active {
+				title.TextColor(t.Accent)
+			}
+		})
+		if index > 0 {
+			close := ui.ButtonBase(c).Label("关闭标签页").Tooltip("关闭标签页").
+				Width(18).Height(18).Radius(4).
+				Justify(ui.Center).AlignItems(ui.Center).
+				OnClick(func() { a.closeNoteTab(index) })
+			if close.Hovered() {
+				close.Background(t.SurfaceHover)
+			}
+			close.Children(func() {
+				ui.Icon(c, iconClose).FontSize(11).TextColor(t.TextMuted)
+			})
+		}
 	})
 }
 

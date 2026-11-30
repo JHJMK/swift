@@ -1,6 +1,24 @@
 import { WidgetType } from "@codemirror/view";
 import type { TableBlock } from "./markdown";
 
+// A table keeps its cell edits in the DOM until focus leaves the table.
+// These hooks let a window blur or close write them back before the page
+// goes away.
+const tableCommitHooks = new Map<HTMLElement, () => void>();
+let tableCommitWatching = false;
+
+function watchTableCommit(dom: HTMLElement, commit: () => void): void {
+  tableCommitHooks.set(dom, commit);
+  if (tableCommitWatching) return;
+  tableCommitWatching = true;
+  const commitAll = () => {
+    for (const fn of Array.from(tableCommitHooks.values())) fn();
+  };
+  window.addEventListener("blur", commitAll);
+  window.addEventListener("pagehide", commitAll);
+  window.addEventListener("beforeunload", commitAll);
+}
+
 export interface WidgetContext {
   docId: string;
   assetUrl(ref: string): string;
@@ -10,9 +28,15 @@ export interface WidgetContext {
   /** remeasure tells the editor a widget changed height, as a picture
    * loading does, so the text below it stays in step with the caret. */
   remeasure(): void;
+  /** openLink opens a link inside a rendered HTML block. */
+  openLink(url: string): void;
   toggleTask(pos: number): void;
   renumberList(pos: number, start: number): void;
   enter(pos: number): void;
+  /** commitTable rewrites a table's Markdown after its cells are edited. */
+  commitTable(pos: number, table: TableBlock): void;
+  /** focusEditor returns the keyboard to the text after a table edit. */
+  focusEditor(): void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -277,16 +301,24 @@ export class ImageWidget extends WidgetType {
     readonly block: boolean,
     readonly ref: string,
     readonly ctx: WidgetContext,
+    /** The indentation of a block image's line, kept as its offset. */
+    readonly indent = "",
   ) {
     super();
   }
 
   eq(other: ImageWidget): boolean {
-    return other.src === this.src && other.alt === this.alt && other.block === this.block && other.ref === this.ref;
+    return other.src === this.src && other.alt === this.alt && other.block === this.block &&
+      other.ref === this.ref && other.indent === this.indent;
   }
 
   toDOM(): HTMLElement {
     const wrap = el("span", this.block ? "swift-image-block" : "swift-image");
+    if (this.block && this.indent) {
+      // A block widget takes the whole line, leading spaces included. Draw
+      // them again so an indented picture keeps its offset.
+      wrap.appendChild(el("span", "swift-image-indent", this.indent));
+    }
     const img = el("img", "swift-image-el");
     img.alt = this.alt;
     img.loading = "lazy";
@@ -368,55 +400,245 @@ export class MermaidWidget extends WidgetType {
   }
 }
 
-/** TableWidget shows a pipe table in its rendered form. */
+/** TableWidget shows a pipe table in its rendered form. Clicking a cell
+ * overlays a plain input on it; leaving the table writes the Markdown back,
+ * so the pipe source is never shown. */
 export class TableWidget extends WidgetType {
   constructor(
     readonly table: TableBlock,
     readonly pos: number,
     readonly ctx: WidgetContext,
+    readonly editable: boolean,
   ) {
     super();
   }
 
   eq(other: TableWidget): boolean {
-    return other.pos === this.pos && JSON.stringify(other.table) === JSON.stringify(this.table);
+    return (
+      other.pos === this.pos &&
+      other.editable === this.editable &&
+      JSON.stringify(other.table) === JSON.stringify(this.table)
+    );
   }
 
   toDOM(): HTMLElement {
     const wrap = el("div", "swift-table-wrap");
-    const table = el("table", "swift-table");
+    const tableEl = el("table", "swift-table");
+    const cells: Array<{ cell: HTMLTableCellElement; row: number; col: number }> = [];
+    let dirty = false;
+    let editor: {
+      cell: HTMLTableCellElement;
+      input: HTMLInputElement;
+      row: number;
+      col: number;
+      original: string;
+    } | null = null;
+    let commitTimer = 0;
+    let width = Math.max(this.table.header.length, this.table.align.length);
+    for (const row of this.table.rows) width = Math.max(width, row.length);
+
+    const valueAt = (row: number, col: number) =>
+      row < 0 ? (this.table.header[col] ?? "") : (this.table.rows[row]?.[col] ?? "");
+
+    const setValue = (row: number, col: number, value: string) => {
+      if (row < 0) {
+        this.table.header[col] = value;
+        return;
+      }
+      const target = this.table.rows[row] ?? (this.table.rows[row] = []);
+      while (target.length <= col) target.push("");
+      target[col] = value;
+    };
+
+    const renderCell = (cell: HTMLTableCellElement, row: number, col: number) => {
+      cell.innerHTML = inlineHtml(valueAt(row, col));
+    };
+
+    const commit = () => {
+      window.clearTimeout(commitTimer);
+      if (!dirty) return;
+      dirty = false;
+      this.ctx.commitTable(this.pos, this.table);
+    };
+
+    const closeEditor = () => {
+      if (!editor) return;
+      const current = editor;
+      editor = null;
+      setValue(current.row, current.col, current.input.value);
+      current.cell.classList.remove("is-editing");
+      current.input.remove();
+      renderCell(current.cell, current.row, current.col);
+    };
+
+    const openEditor = (cell: HTMLTableCellElement, row: number, col: number) => {
+      if (!this.editable || editor?.cell === cell) return;
+      window.clearTimeout(commitTimer);
+      closeEditor();
+      const input = document.createElement("input");
+      input.className = "swift-table-input";
+      input.type = "text";
+      input.spellcheck = false;
+      input.autocomplete = "off";
+      input.value = valueAt(row, col);
+      cell.classList.add("is-editing");
+      cell.appendChild(input);
+      editor = { cell, input, row, col, original: input.value };
+      input.addEventListener("input", () => {
+        setValue(row, col, input.value);
+        dirty = true;
+        this.ctx.remeasure();
+      });
+      input.addEventListener("blur", () => {
+        if (editor?.input !== input) return;
+        closeEditor();
+        this.ctx.remeasure();
+        if (!wrap.contains(document.activeElement)) {
+          commitTimer = window.setTimeout(commit, 0);
+        }
+      });
+      input.addEventListener("keydown", (e) => {
+        // The editor's shortcuts must not act on a cell being edited.
+        e.stopPropagation();
+        if (e.isComposing) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          closeEditor();
+          commit();
+          this.ctx.focusEditor();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          input.value = editor?.original ?? input.value;
+          input.blur();
+          return;
+        }
+        if (e.key === "Tab") {
+          e.preventDefault();
+          const index = cells.findIndex((entry) => entry.cell === cell);
+          if (!e.shiftKey && index === cells.length - 1) {
+            // Tab past the last cell adds a row, as a table editor does.
+            closeEditor();
+            const rowIndex = this.table.rows.length;
+            this.table.rows.push(Array.from({ length: width }, () => ""));
+            dirty = true;
+            const tr = el("tr");
+            for (let col = 0; col < width; col++) tr.appendChild(makeCell("td", rowIndex, col));
+            tbody.appendChild(tr);
+            const first = cells[cells.length - width];
+            if (first) openEditor(first.cell, rowIndex, 0);
+            this.ctx.remeasure();
+            return;
+          }
+          const step = e.shiftKey ? -1 : 1;
+          const next = cells[(index + step + cells.length) % cells.length];
+          closeEditor();
+          if (next) openEditor(next.cell, next.row, next.col);
+        }
+      });
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+
+    const makeCell = (tag: "th" | "td", row: number, col: number) => {
+      const cell = el(tag);
+      renderCell(cell, row, col);
+      const align = this.table.align[col];
+      if (align && align !== "default") cell.style.textAlign = align;
+      cells.push({ cell, row, col });
+      if (this.editable) {
+        cell.addEventListener("mousedown", (e) => {
+          if (e.button !== 0 || e.target instanceof HTMLInputElement) return;
+          e.preventDefault();
+          e.stopPropagation();
+          openEditor(cell, row, col);
+        });
+      }
+      return cell;
+    };
+
     const thead = el("thead");
     const headRow = el("tr");
-    this.table.header.forEach((cell, i) => {
-      const th = el("th");
-      th.innerHTML = inlineHtml(cell);
-      const align = this.table.align[i];
-      if (align && align !== "default") th.style.textAlign = align;
-      headRow.appendChild(th);
-    });
+    for (let col = 0; col < width; col++) headRow.appendChild(makeCell("th", -1, col));
     thead.appendChild(headRow);
-    table.appendChild(thead);
+    tableEl.appendChild(thead);
     const tbody = el("tbody");
-    for (const row of this.table.rows) {
+    this.table.rows.forEach((_, row) => {
       const tr = el("tr");
-      this.table.header.forEach((_, i) => {
-        const td = el("td");
-        td.innerHTML = inlineHtml(row[i] ?? "");
-        const align = this.table.align[i];
-        if (align && align !== "default") td.style.textAlign = align;
-        tr.appendChild(td);
-      });
+      for (let col = 0; col < width; col++) tr.appendChild(makeCell("td", row, col));
       tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    wrap.appendChild(table);
-    wrap.addEventListener("mousedown", (e) => e.preventDefault());
-    wrap.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.ctx.enter(this.pos);
     });
+    tableEl.appendChild(tbody);
+    wrap.classList.toggle("swift-table-editable", this.editable);
+    wrap.appendChild(tableEl);
+    wrap.addEventListener("mousedown", (e) => e.stopPropagation());
+    if (this.editable) {
+      // Clone before a structural change: the rendered widget compares its
+      // table by value, and mutating this one would make the replacement
+      // look equal and reuse the old columns.
+      const copyTable = (): TableBlock => ({
+        ...this.table,
+        header: [...this.table.header],
+        align: [...this.table.align],
+        rows: this.table.rows.map((row) => [...row]),
+      });
+      const addRow = el("button", "swift-table-plus swift-table-plus-row", "+");
+      addRow.type = "button";
+      addRow.title = "插入行";
+      addRow.setAttribute("aria-label", "插入行");
+      addRow.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      addRow.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        let rowWidth = Math.max(this.table.header.length, this.table.align.length);
+        for (const row of this.table.rows) rowWidth = Math.max(rowWidth, row.length);
+        const next = copyTable();
+        next.rows.push(Array.from({ length: rowWidth }, () => ""));
+        this.ctx.commitTable(this.pos, next);
+        this.ctx.remeasure();
+      });
+      wrap.appendChild(addRow);
+
+      const addColumn = el("button", "swift-table-plus swift-table-plus-column", "+");
+      addColumn.type = "button";
+      addColumn.title = "插入列";
+      addColumn.setAttribute("aria-label", "插入列");
+      addColumn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      addColumn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = copyTable();
+        next.header.push("");
+        next.align.push("default");
+        for (const row of next.rows) row.push("");
+        this.ctx.commitTable(this.pos, next);
+        this.ctx.remeasure();
+      });
+      wrap.appendChild(addColumn);
+    }
+    if (this.editable) {
+      watchTableCommit(wrap, commit);
+      wrap.addEventListener("focusout", (e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && wrap.contains(next)) return;
+        window.clearTimeout(commitTimer);
+        commitTimer = window.setTimeout(() => {
+          if (!wrap.contains(document.activeElement)) commit();
+        }, 0);
+      });
+    }
     return wrap;
+  }
+
+  destroy(dom: HTMLElement): void {
+    tableCommitHooks.delete(dom);
   }
 
   ignoreEvent(): boolean {
@@ -445,6 +667,56 @@ export class HrWidget extends WidgetType {
     wrap.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      this.ctx.enter(this.pos);
+    });
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+/** HtmlBlockWidget shows sanitized block HTML; clicking it reveals the
+ * source again so the note stays editable. */
+export class HtmlBlockWidget extends WidgetType {
+  constructor(
+    readonly html: string,
+    readonly pos: number,
+    readonly ctx: WidgetContext,
+  ) {
+    super();
+  }
+
+  eq(other: HtmlBlockWidget): boolean {
+    return other.html === this.html && other.pos === this.pos;
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = el("div", "swift-html-block");
+    // The caller sanitized this HTML before constructing the widget.
+    wrap.innerHTML = this.html;
+    for (const img of Array.from(wrap.querySelectorAll("img"))) {
+      img.addEventListener("load", () => this.ctx.remeasure());
+      img.addEventListener("error", () => this.ctx.remeasure());
+    }
+    wrap.addEventListener("mousedown", (event) => {
+      if ((event.target as Element | null)?.closest("summary")) return;
+      event.preventDefault();
+    });
+    wrap.addEventListener("click", (event) => {
+      const target = event.target as HTMLElement | null;
+      // The browser owns <details>; clicking its summary should collapse or
+      // expand the content rather than jump to the source.
+      if (target?.closest("summary")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const link = target?.closest<HTMLAnchorElement>("a[href]");
+      if (link && (event.metaKey || event.ctrlKey)) {
+        const href = link.getAttribute("href") ?? "";
+        if (href) this.ctx.openLink(href);
+        return;
+      }
       this.ctx.enter(this.pos);
     });
     return wrap;

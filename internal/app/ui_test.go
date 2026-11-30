@@ -409,7 +409,7 @@ func TestDocumentRowMenu(t *testing.T) {
 	if a.rowMenu != rel {
 		t.Fatalf("row menu not open: %q", a.rowMenu)
 	}
-	for _, want := range []string{"重命名", "复制文档路径", "置顶文档", "导出 Markdown", "导出为 PDF", "在 Finder 中显示", "删除"} {
+	for _, want := range []string{"重命名", "复制路径", "置顶文档", "导出 Markdown", "导出为 PDF", "在 Finder 中显示", "删除"} {
 		if !tt.HasText(want) {
 			t.Fatalf("document menu lacks %q", want)
 		}
@@ -460,12 +460,12 @@ func TestFolderRowMenu(t *testing.T) {
 	if a.rowMenu != folder {
 		t.Fatalf("row menu not open: %q", a.rowMenu)
 	}
-	for _, want := range []string{"重命名", "在 Finder 中显示", "删除"} {
+	for _, want := range []string{"重命名", "复制路径", "在 Finder 中显示", "删除"} {
 		if !tt.HasText(want) {
 			t.Fatalf("folder menu lacks %q", want)
 		}
 	}
-	for _, unwanted := range []string{"复制文档路径", "置顶文档", "移出目录"} {
+	for _, unwanted := range []string{"置顶文档", "移出目录"} {
 		if tt.HasText(unwanted) {
 			t.Fatalf("folder menu has %q", unwanted)
 		}
@@ -609,7 +609,7 @@ func TestSidebarKnowledgeBaseMenu(t *testing.T) {
 	if a.rowMenu != "我的知识库" {
 		t.Fatalf("knowledge base menu not open: %q", a.rowMenu)
 	}
-	for _, want := range []string{"重命名", "导出", "删除"} {
+	for _, want := range []string{"重命名", "导出", "复制路径", "删除"} {
 		if !tt.HasText(want) {
 			t.Fatalf("knowledge base menu lacks %q", want)
 		}

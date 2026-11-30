@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -182,7 +180,7 @@ func (a *app) startSync() {
 	if a.syncJob != nil && a.syncJob.settings == settings {
 		return
 	}
-	if err := a.validateSyncSettings(settings); err != nil {
+	if err := settings.Validate(); err != nil {
 		// Keep a working mirror running when only the new settings are
 		// bad.
 		a.syncNote.set("同步未启动："+err.Error(), true)
@@ -194,6 +192,10 @@ func (a *app) startSync() {
 		a.syncNote.set("同步未启动："+err.Error(), true)
 		a.scheduleSyncRetry()
 		return
+	}
+	if a.testSyncStore != nil {
+		// A test mirrors into a local folder instead of S3.
+		store = a.testSyncStore
 	}
 	// Read the manifest only once the running engine has stopped writing
 	// it.
@@ -232,7 +234,7 @@ func (a *app) startSync() {
 }
 
 // scheduleSyncRetry tries again later when the remote is not available
-// yet, as an NFS or SMB share that mounts after the app starts does.
+// yet, as a network the machine has not joined when the app starts.
 func (a *app) scheduleSyncRetry() {
 	if a.syncRetryPending || a.win == nil || a.cfg.Sync.Manual {
 		return
@@ -274,7 +276,7 @@ func (a *app) syncTouch() {
 // made while one is syncing waits for that sync to finish.
 func (a *app) applySyncSettings() error {
 	settings := a.cfg.Sync.WithDefaults()
-	if err := a.validateSyncSettings(settings); err != nil {
+	if err := settings.Validate(); err != nil {
 		return err
 	}
 	settings = settings.Normalized()
@@ -360,7 +362,7 @@ func (a *app) manualSyncDone(res remote.Result, err error) {
 // the vault's manifest.
 func (a *app) testSync() {
 	settings := a.cfg.Sync.WithDefaults()
-	if err := a.validateSyncSettings(settings); err != nil {
+	if err := settings.Validate(); err != nil {
 		a.syncNote.set(err.Error(), true)
 		return
 	}
@@ -380,42 +382,6 @@ func (a *app) testSync() {
 		}
 		a.update()
 	}()
-}
-
-// validateSyncSettings checks the settings and, for a mounted share,
-// that the mirror does not sit inside the vault or hold it: either would
-// let the mirror copy itself or mix with the notes.
-func (a *app) validateSyncSettings(settings remote.Settings) error {
-	if err := settings.Validate(); err != nil {
-		return err
-	}
-	if a.vault == nil {
-		return nil
-	}
-	if settings.Provider != remote.ProviderNFS && settings.Provider != remote.ProviderSMB {
-		return nil
-	}
-	mount, err := filepath.Abs(settings.MountPath)
-	if err != nil {
-		return err
-	}
-	root := filepath.Clean(a.vault.Root)
-	mount = filepath.Clean(mount)
-	// A symlink must not hide that the mirror is inside the vault.
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(mount); err == nil {
-		mount = resolved
-	}
-	sep := string(os.PathSeparator)
-	if mount == root || strings.HasPrefix(mount, root+sep) {
-		return errors.New("同步目录不能位于文档目录内部")
-	}
-	if strings.HasPrefix(root, mount+sep) {
-		return errors.New("同步目录不能包含文档目录")
-	}
-	return nil
 }
 
 // heldPrefixes lists the paths whose files are in the trash. The mirror
@@ -494,25 +460,6 @@ func (a *app) flushSync() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, _ = job.engine.SyncNow(ctx)
-}
-
-func providerLabel(provider remote.Provider) string {
-	if provider == "" {
-		return ""
-	}
-	return provider.Label()
-}
-
-func providerFromLabel(label string) remote.Provider {
-	switch label {
-	case "S3":
-		return remote.ProviderS3
-	case "NFS":
-		return remote.ProviderNFS
-	case "SMB":
-		return remote.ProviderSMB
-	}
-	return ""
 }
 
 func syncIntervalLabel(settings remote.Settings) string {

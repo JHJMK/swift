@@ -246,7 +246,13 @@ func (a *app) errorBanner(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).Padding(8, 14).Gap(10).AlignItems(ui.Center).Background(t.Danger.Alpha(0.10)).Children(func() {
+	// The banner is the page's first row: leave the window controls their
+	// corner on desktops that draw them at the top right.
+	right := float32(14)
+	if bar := c.TitleBar(); bar.Right > 0 {
+		right = bar.Right + 14
+	}
+	ui.Row(c).Padding(8, right, 8, 14).Gap(10).AlignItems(ui.Center).Background(t.Danger.Alpha(0.10)).Children(func() {
 		ui.Text(c, a.errMsg).Grow(1).TextColor(t.Danger).FontSize(13)
 		if ui.Button(c, "关闭").Clicked() {
 			a.errMsg = ""
@@ -440,6 +446,11 @@ func (a *app) globalSidebar(c *ui.Context) {
 										a.exportKnowledgeBase(n)
 										a.update()
 									})
+									menuItem(c, iconCopy, "复制路径", func() {
+										a.rowMenu = ""
+										a.copyNodePath(n.Rel)
+										a.update()
+									})
 									menuItem(c, iconFolder, "在 Finder 中显示", func() {
 										a.rowMenu = ""
 										if p, err := a.vault.Abs(n.Rel); err == nil {
@@ -470,6 +481,11 @@ func (a *app) globalSidebar(c *ui.Context) {
 								menuItem(c, iconDownload, "导出", func() {
 									a.rowMenu = ""
 									a.exportKnowledgeBase(n)
+									a.update()
+								})
+								menuItem(c, iconCopy, "复制路径", func() {
+									a.rowMenu = ""
+									a.copyNodePath(n.Rel)
 									a.update()
 								})
 								menuItem(c, iconPin, "取消常用", func() {
@@ -870,6 +886,7 @@ func (a *app) nodeActions(n *Node) []nodeAction {
 			}
 		}},
 	)
+	acts = append(acts, nodeAction{label: "复制路径", icon: iconCopy, run: func() { a.copyNodePath(rel) }})
 	if a.clipboard != nil && a.canNest(n) {
 		acts = append(acts, nodeAction{label: "粘贴", icon: iconPaste, run: func() {
 			if d := a.findNode(rel); d != nil {
@@ -879,7 +896,6 @@ func (a *app) nodeActions(n *Node) []nodeAction {
 	}
 	if !n.IsDir {
 		acts = append(acts,
-			nodeAction{label: "复制文档路径", icon: iconCopy, run: func() { a.copyNodePath(rel) }},
 			nodeAction{label: "置顶文档", icon: iconPin, run: func() {
 				if d := a.findNode(rel); d != nil {
 					a.pinDoc(d)
@@ -916,10 +932,12 @@ func (a *app) nodeActions(n *Node) []nodeAction {
 
 func (a *app) homeView(c *ui.Context) {
 	t := c.Theme()
+	// Below the window controls, whose height the desktop decides.
+	top := max(float32(40), c.TitleBar().Height+8)
 	ui.Column(c).Fill().Children(func() {
 		ui.Box(c).Absolute().Left(0).Top(0).Right(0).Height(c.TitleBar().Height).DragWindow()
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).FillWidth().Padding(40, 44).Gap(22).Children(func() {
+			ui.Column(c).FillWidth().Padding(top, 44).Gap(22).Children(func() {
 				ui.Column(c).Gap(8).Children(func() {
 					ui.Text(c, "工作台").FontSize(28).Bold()
 					ui.Text(c, "记录、整理和回顾你的知识库").FontSize(14).TextColor(t.TextMuted)
@@ -979,7 +997,19 @@ func (a *app) folderView(c *ui.Context) {
 		return
 	}
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Padding(28, 40, 18, 40).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
+		// The header must not sit under the window controls: below them
+		// where they are over the top of the page, and past them on the
+		// left with the tree collapsed.
+		top, left := float32(28), float32(40)
+		bar := c.TitleBar()
+		if a.treeCollapsed && bar.Left > 0 {
+			top = max(top, bar.Height+8)
+			left = 32
+		}
+		if bar.Right > 0 {
+			top = max(top, bar.Height+8)
+		}
+		ui.Row(c).Padding(top, 40, 18, left).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
 			ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					icon := iconFolder
@@ -1008,6 +1038,11 @@ func (a *app) folderView(c *ui.Context) {
 						a.update()
 					})
 				}
+				menuItem(c, iconCopy, "复制路径", func() {
+					a.moreMenuOpen = false
+					a.copyNodePath(n.Rel)
+					a.update()
+				})
 				menuItem(c, iconFolder, "在 Finder 中显示", func() {
 					a.moreMenuOpen = false
 					if p, err := a.vault.Abs(n.Rel); err == nil {

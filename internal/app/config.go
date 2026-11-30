@@ -22,6 +22,9 @@ type Config struct {
 	// OpenInPreview shows a document as a reader when it opens, without
 	// the editor, as the preview button does.
 	OpenInPreview bool `json:"openInPreview,omitempty"`
+	// CloseBehavior is what the window's close button does: "" or
+	// closeToBackground hides the window, closeToQuit quits Swift.
+	CloseBehavior string `json:"closeBehavior,omitempty"`
 	// PageSettings are the display settings of documents that override
 	// the defaults, by rel.
 	PageSettings map[string]PageSettings `json:"pageSettings,omitempty"`
@@ -44,6 +47,12 @@ const (
 
 	defaultPageLineHeight = float32(1.75)
 	defaultPageFontSize   = float32(16)
+)
+
+// What the close button does, as Config.CloseBehavior keeps it.
+const (
+	closeToBackground = "background"
+	closeToQuit       = "quit"
 )
 
 // PageSettings are a document page's display settings. They do not
@@ -79,6 +88,9 @@ func loadConfig() *Config {
 		return cfg
 	}
 	_ = json.Unmarshal(b, cfg)
+	// A mirror to an NFS or SMB share of an earlier version is off now:
+	// only S3 is offered.
+	cfg.Sync = cfg.Sync.Migrated()
 	return cfg
 }
 
@@ -106,6 +118,21 @@ func (a *app) fileTreeWidth() float32 {
 		return defaultFileTreeWidth
 	}
 	return clampPanelWidth(a.cfg.FileTreeWidth, defaultFileTreeWidth, minFileTreeWidth, maxFileTreeWidth)
+}
+
+// closesToBackground reports whether the close button leaves Swift in the
+// background, as it does unless the settings say to quit.
+func (a *app) closesToBackground() bool {
+	return a.cfg == nil || a.cfg.CloseBehavior != closeToQuit
+}
+
+// saveCloseBehavior stores what the close button does.
+func (a *app) saveCloseBehavior(behavior string) error {
+	if a.cfg == nil || a.cfg.CloseBehavior == behavior {
+		return nil
+	}
+	a.cfg.CloseBehavior = behavior
+	return saveConfig(a.cfg)
 }
 
 func (a *app) outlineWidth() float32 {

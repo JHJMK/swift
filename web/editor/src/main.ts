@@ -139,6 +139,10 @@ let slashStart = 0;
 let slashItems: SlashItem[] = [];
 let slashIndex = 0;
 let blockMenu: HTMLElement | null = null;
+// The title's own state of an input method and of the keyboard, which
+// decides whether Enter commits the composition or leaves the title.
+let titleComposing = false;
+let titleComposedAt = 0;
 let toolbarTimer = 0;
 const toolbarButtons: Record<string, HTMLButtonElement> = {};
 let blockLabel: HTMLElement | null = null;
@@ -454,6 +458,7 @@ function makeEditorState(doc: string): EditorState {
         openLink,
         reveal: revealPosition,
         preview: () => previewMode,
+        editing: () => !isReadOnly(),
       }),
       search({ top: true }),
       keymap.of([
@@ -736,10 +741,14 @@ els.editor.addEventListener(
   true,
 );
 
-// Keep Edit > Paste enabled only while the page has the keyboard.
-window.addEventListener("focus", () => {
+// Edit > Paste is enabled only while the page has the keyboard. The
+// title field counts too: without its focus report, a paste by Cmd+V in it
+// reaches the menu, and the disabled menu item drops the text.
+function syncFocus(): void {
   void bridge.call<void>(`${SERVICE}.SetFocused`, !isReadOnly()).catch(() => undefined);
-});
+}
+
+window.addEventListener("focus", () => syncFocus());
 window.addEventListener("blur", () => {
   void bridge.call<void>(`${SERVICE}.SetFocused`, false).catch(() => undefined);
 });
@@ -917,6 +926,8 @@ function openDocument(payload: OpenPayload) {
   closeSearchPanel(view);
   current = payload;
   previewMode = Boolean(payload.previewMode);
+  // The initial decoration build reads the mode, before setReadOnly runs.
+  readOnly = Boolean(payload.readOnly);
   docId = payload.id;
   currentMarkdown = payload.content;
   dirty = false;
@@ -1065,10 +1076,15 @@ function reloadDocument(payload: ReloadPayload) {
   toast("已从磁盘更新");
 }
 
-function insertText(text: string, opts: { block?: boolean; atCursor?: boolean } = {}) {
+function insertText(
+  text: string,
+  opts: { block?: boolean; atCursor?: boolean; cursor?: (insert: string) => number } = {},
+) {
   if (isReadOnly()) return;
   const { from, to } = view.state.selection.main;
-  let insert = text;
+  // Windows clipboards write CRLF; the page, like every document, reads
+  // lines by LF.
+  let insert = text.replace(/\r\n?/g, "\n");
   if (opts.block) {
     const before = view.state.doc.sliceString(0, from);
     const after = view.state.doc.sliceString(to);
@@ -1077,10 +1093,29 @@ function insertText(text: string, opts: { block?: boolean; atCursor?: boolean } 
   }
   view.dispatch({
     changes: { from, to, insert },
-    selection: { anchor: from + insert.length },
+    selection: { anchor: from + (opts.cursor ? opts.cursor(insert) : insert.length) },
     scrollIntoView: true,
   });
   view.focus();
+}
+
+/** insertCodeBlock inserts a fenced block with the caret on its empty
+ * body line, ready for code. */
+function insertCodeBlock(): void {
+  insertText("```\n\n```", {
+    block: true,
+    cursor: (insert) => {
+      const open = insert.indexOf("```");
+      const next = insert.indexOf("\n", open);
+      return next < 0 ? insert.length : next + 1;
+    },
+  });
+}
+
+/** insertTable inserts a two-column table and the blank line after it,
+ * which keeps the caret outside: the table shows rendered at once. */
+function insertTable(): void {
+  insertText("| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n", { block: true });
 }
 
 function wrapSelection(before: string, after = before) {
@@ -1363,6 +1398,17 @@ function escapeEditor(): boolean {
   return false;
 }
 
+/** markdownFromHTML converts copied HTML, or returns "" when the
+ * clipboard's HTML cannot be read; the text then pastes as it is. */
+function markdownFromHTML(html: string): string {
+  try {
+    return turndown.turndown(html).trim();
+  } catch (err) {
+    console.warn("clipboard html", err);
+    return "";
+  }
+}
+
 async function handlePaste(event: ClipboardEvent) {
   if (isReadOnly() || !event.clipboardData) return;
   const data = event.clipboardData;
@@ -1382,28 +1428,41 @@ async function handlePaste(event: ClipboardEvent) {
     if (code) {
       event.preventDefault();
       insertText(code.text);
+      return;
+    }
+    // Not code: insert the clipboard's text literally, without the table
+    // and link treatment below.
+    const literal = data.getData("text/plain");
+    if (literal) {
+      event.preventDefault();
+      insertText(literal);
     }
     return;
   }
   if (html && html.trim()) {
-    event.preventDefault();
     const code = pastedCodeHTML(html);
     if (code) {
+      event.preventDefault();
       insertText(fencedCodeBlock(code.text, code.lang), { block: true });
       return;
     }
-    const markdownText = turndown.turndown(html).trim();
-    if (markdownText) insertPastedMarkdown(markdownText);
-    return;
+    const markdownText = markdownFromHTML(html);
+    if (markdownText) {
+      event.preventDefault();
+      insertPastedMarkdown(markdownText);
+      return;
+    }
+    // The HTML was unreadable: let the plain text below paste instead.
   }
   const text = data.getData("text/plain");
   if (text) {
+    const body = text.replace(/\r\n?/g, "\n");
     // A plain Markdown table is inserted with a blank line after it, so
     // its page opens with the table rendered rather than as the active
     // source block. Other text keeps CodeMirror's own paste behavior.
-    if (isMarkdownTable(text)) {
+    if (isMarkdownTable(body)) {
       event.preventDefault();
-      insertText(text.trimEnd() + "\n", { block: true });
+      insertText(body.trimEnd() + "\n", { block: true });
       return;
     }
     // CodeMirror handles plain text, but a URL pasted over a selection
@@ -1487,9 +1546,16 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
   try {
     clip = await bridge.call<ClipboardResult>(`${SERVICE}.ReadClipboard`, plain);
   } catch {
+    toast("无法读取剪贴板");
     return;
   }
   if (!clip || clip.done) return;
+  // The title is one line of plain text: a paste into it must not turn the
+  // clipboard into Markdown for the body.
+  if (document.activeElement === els.title) {
+    insertTitleText(clip.text);
+    return;
+  }
   // A code block takes the clipboard literally, as a paste with the mouse
   // does: no Markdown escaping and no paragraph breaks between its lines.
   if (inFencedCode()) {
@@ -1509,7 +1575,7 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
       insertText(fencedCodeBlock(code.text, code.lang), { block: true });
       return;
     }
-    const markdown = turndown.turndown(clip.html).trim();
+    const markdown = markdownFromHTML(clip.html);
     if (markdown) {
       insertPastedMarkdown(markdown);
       return;
@@ -1531,17 +1597,18 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
  * gets the blank line that renders it, and a URL over a selection
  * becomes a link. */
 function insertFormattedText(text: string): void {
-  if (isMarkdownTable(text)) {
-    insertText(text.trimEnd() + "\n", { block: true });
+  const body = text.replace(/\r\n?/g, "\n");
+  if (isMarkdownTable(body)) {
+    insertText(body.trimEnd() + "\n", { block: true });
     return;
   }
   const { from, to } = view.state.selection.main;
   const selected = view.state.sliceDoc(from, to);
-  if (selected && /^https?:\/\/\S+$/.test(text.trim())) {
-    insertText(`[${selected}](${text.trim()})`);
+  if (selected && /^https?:\/\/\S+$/.test(body.trim())) {
+    insertText(`[${selected}](${body.trim()})`);
     return;
   }
-  insertText(text);
+  insertText(body);
 }
 
 /** menuIcon builds a stroked 24×24 icon, as the app's own menus draw. */
@@ -1662,6 +1729,14 @@ function titleMenuEntries(): ContextMenuEntry[] {
   return entries;
 }
 
+/** insertTitleText puts text in the title, on one line, at its caret. */
+function insertTitleText(text: string): void {
+  const line = text.replace(/\r\n?|\n/g, " ");
+  if (!line) return;
+  els.title.focus();
+  document.execCommand("insertText", false, line);
+}
+
 /** pasteIntoTitle inserts the clipboard's text in the title, on one line. */
 async function pasteIntoTitle(): Promise<void> {
   let clip: ClipboardResult;
@@ -1671,10 +1746,7 @@ async function pasteIntoTitle(): Promise<void> {
     return;
   }
   if (!clip || clip.done) return;
-  const text = clip.text.replace(/\r?\n/g, " ");
-  if (!text) return;
-  els.title.focus();
-  document.execCommand("insertText", false, text);
+  insertTitleText(clip.text);
 }
 
 function runTitleCommand(command: "cut" | "copy"): void {
@@ -1939,12 +2011,8 @@ function buildToolbar() {
   els.toolbar.appendChild(toolbarSeparator());
 
   group(
-    toolbarButton("codeblock", "代码块", toolbarIcon("codeblock"), () => {
-      insertText("```\n\n```", { block: true });
-    }),
-    toolbarButton("table", "表格", toolbarIcon("table"), () => {
-      insertText("| 列 1 | 列 2 |\n| --- | --- |\n|  |  |", { block: true });
-    }),
+    toolbarButton("codeblock", "代码块", toolbarIcon("codeblock"), insertCodeBlock),
+    toolbarButton("table", "表格", toolbarIcon("table"), insertTable),
     toolbarButton("mermaid", "Mermaid 图表", toolbarIcon("mermaid"), () => {
       insertText("```mermaid\nflowchart LR\n    A[开始] --> B[结束]\n```", { block: true });
     }),
@@ -2110,8 +2178,22 @@ function commitTitle() {
     });
 }
 
+els.title.addEventListener("compositionstart", () => {
+  titleComposing = true;
+});
+els.title.addEventListener("compositionend", () => {
+  titleComposing = false;
+  titleComposedAt = Date.now();
+});
 els.title.addEventListener("keydown", (event) => {
-  if (event.isComposing) return;
+  // An input method commits its composition with Enter. Safari reports
+  // that Enter as an ordinary one once the composition ended, so the
+  // commit must not also leave the title for the body.
+  if (event.isComposing || titleComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && Date.now() - titleComposedAt < 80) {
+    event.preventDefault();
+    return;
+  }
   if (event.key === "Enter") {
     event.preventDefault();
     els.title.blur();
@@ -2126,7 +2208,11 @@ els.title.addEventListener("keydown", (event) => {
     view.focus();
   }
 });
-els.title.addEventListener("blur", commitTitle);
+els.title.addEventListener("focus", () => syncFocus());
+els.title.addEventListener("blur", () => {
+  commitTitle();
+  window.setTimeout(syncFocus, 0);
+});
 els.title.addEventListener("input", () => {
   els.title.classList.toggle("is-empty", (els.title.textContent ?? "").length === 0);
 });
@@ -2231,12 +2317,12 @@ function slashCommands(): SlashItem[] {
     {
       label: "代码块",
       hint: "围栏代码块",
-      run: () => insertText("```\n\n```", { block: true }),
+      run: insertCodeBlock,
     },
     {
       label: "表格",
       hint: "两列表格",
-      run: () => insertText("| 列 1 | 列 2 |\n| --- | --- |\n|  |  |", { block: true }),
+      run: insertTable,
     },
     {
       label: "Mermaid 图表",

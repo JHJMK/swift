@@ -1672,11 +1672,32 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
-const noteFileName = "note.json"
+const (
+	noteFileName     = "note.json"
+	noteTabsFileName = "note-tabs.json"
+	// noteImportFileName is the temporary note of earlier versions, read
+	// once to become a tab.
+	noteImportFileName = "note-import.json"
+)
 
 type noteFile struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
+}
+
+// NoteTab is one tab of the quick note page: the Markdown file opened
+// from outside the vault, with the text it holds there. The quick note
+// itself is note.json, not a tab in this file.
+type NoteTab struct {
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	Source string `json:"source"`
+}
+
+type noteTabsFile struct {
+	// Active is the tab shown last: 0 is the quick note, then the tabs.
+	Active int       `json:"active"`
+	Tabs   []NoteTab `json:"tabs"`
 }
 
 // ReadNote returns the quick note kept outside the knowledge bases.
@@ -1705,6 +1726,62 @@ func (v *Vault) WriteNote(title, body string) error {
 		return err
 	}
 	return writeFileAtomic(filepath.Join(v.Root, metaDirName, noteFileName), b)
+}
+
+// ReadNoteImport returns the temporary note opened from an outside file,
+// and the file it came from.
+func (v *Vault) ReadNoteImport() (title, body, source string, err error) {
+	b, err := os.ReadFile(filepath.Join(v.Root, metaDirName, noteImportFileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", "", "", nil
+		}
+		return "", "", "", err
+	}
+	var n NoteTab
+	if err := json.Unmarshal(b, &n); err != nil {
+		return "", "", "", err
+	}
+	return n.Title, n.Body, n.Source, nil
+}
+
+// ClearNoteImport forgets the temporary note of earlier versions, which
+// became a tab.
+func (v *Vault) ClearNoteImport() error {
+	err := os.Remove(filepath.Join(v.Root, metaDirName, noteImportFileName))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// ReadNoteTabs returns the tabs of the quick note page, and the tab shown
+// last.
+func (v *Vault) ReadNoteTabs() (tabs []NoteTab, active int, err error) {
+	b, err := os.ReadFile(filepath.Join(v.Root, metaDirName, noteTabsFileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	var f noteTabsFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, 0, err
+	}
+	return f.Tabs, f.Active, nil
+}
+
+// WriteNoteTabs stores the tabs of the quick note page.
+func (v *Vault) WriteNoteTabs(tabs []NoteTab, active int) error {
+	if err := os.MkdirAll(filepath.Join(v.Root, metaDirName), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(noteTabsFile{Active: active, Tabs: tabs}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(v.Root, metaDirName, noteTabsFileName), b)
 }
 
 // ClearNote forgets the quick note.

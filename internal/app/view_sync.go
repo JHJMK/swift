@@ -3,28 +3,27 @@ package app
 import (
 	"fmt"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"swift/internal/remote"
 )
 
+// syncHTTPLabel is how the app's own server is named while it is still
+// being built.
+const syncHTTPLabel = "自建服务（开发中…）"
+
 // syncSettingsSection is the remote sync part of the settings window.
 func (a *app) syncSettingsSection(c *ui.Context) {
 	t := c.Theme()
 	s := &a.cfg.Sync
-	if s.Enabled {
-		switch s.Provider {
-		case remote.ProviderS3, remote.ProviderNFS, remote.ProviderSMB:
-		default:
-			s.Provider = remote.ProviderS3
-		}
+	if s.Enabled && s.Provider != remote.ProviderS3 && s.Provider != remote.ProviderHTTP {
+		s.Provider = remote.ProviderS3
 	}
 	ui.Column(c).Gap(8).Children(func() {
 		ui.Text(c, "把文档目录单向镜像到远端：本地改动会自动上传，从回收站彻底删除的文档也会从远端删除。外部引用的知识库不参与同步。").
 			FontSize(12).TextColor(t.TextMuted)
 
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "启用").FontSize(13)
 			sw := ui.Switch(c, &s.Enabled)
 			if sw.Changed() {
@@ -35,13 +34,10 @@ func (a *app) syncSettingsSection(c *ui.Context) {
 			}
 			ui.Box(c).Width(10)
 			ui.Text(c, "类型").FontSize(13)
-			label := providerLabel(s.Provider)
-			if label == "" {
-				label = "S3"
-			}
-			sel := ui.Select(c, &label, []string{"S3", "NFS", "SMB"}).Label("远端类型").Width(110)
+			label := syncProviderLabel(s.Provider)
+			sel := ui.Select(c, &label, []string{"S3", syncHTTPLabel}).Label("远端类型").Width(182)
 			if sel.Changed() {
-				s.Provider = providerFromLabel(label)
+				s.Provider = syncProviderFromLabel(label)
 				a.update()
 			}
 			ui.Box(c).Grow(1)
@@ -72,12 +68,10 @@ func (a *app) syncSettingsSection(c *ui.Context) {
 		}
 
 		switch s.Provider {
-		case remote.ProviderS3:
-			a.s3SyncFields(c)
-		case remote.ProviderNFS, remote.ProviderSMB:
-			a.dirSyncFields(c)
+		case remote.ProviderHTTP:
+			a.serverSyncFields(c)
 		default:
-			ui.Text(c, "请选择 S3、NFS 或 SMB。").FontSize(12).TextColor(t.TextMuted)
+			a.s3SyncFields(c)
 		}
 	})
 }
@@ -89,6 +83,59 @@ func (a *app) syncInput(c *ui.Context, label, placeholder string, value *string,
 	if password {
 		input = input.Password()
 	}
+}
+
+// syncProviderLabel names a provider as the settings show it.
+func syncProviderLabel(provider remote.Provider) string {
+	if provider == remote.ProviderHTTP {
+		return syncHTTPLabel
+	}
+	return "S3"
+}
+
+// syncProviderFromLabel turns the settings' choice back into a provider.
+func syncProviderFromLabel(label string) remote.Provider {
+	if label == syncHTTPLabel {
+		return remote.ProviderHTTP
+	}
+	return remote.ProviderS3
+}
+
+// serverSyncFields sets the address and token of a server of one's own.
+func (a *app) serverSyncFields(c *ui.Context) {
+	t := c.Theme()
+	s := &a.cfg.Sync
+	ui.Column(c).Gap(6).Children(func() {
+		a.syncInput(c, "服务地址", "https://notes.example.com，可带路径前缀", &s.ServerURL, false)
+		ui.Column(c).Gap(3).Children(func() {
+			ui.Text(c, "访问令牌（可选）").FontSize(12).TextColor(t.TextMuted)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				input := ui.TextInput(c, &s.ServerToken).Label("访问令牌").
+					Placeholder("服务端要求时填写，作为 Bearer Token").Grow(1)
+				if !a.showSyncSecret {
+					input = input.Password()
+				}
+				tip := "显示访问令牌"
+				icon := iconEye
+				if a.showSyncSecret {
+					tip = "隐藏访问令牌"
+					icon = iconEyeOff
+				}
+				eye := ui.ButtonBase(c).Label(tip).Tooltip(tip).
+					Width(30).Height(30).Radius(6).Justify(ui.Center).AlignItems(ui.Center)
+				if eye.Hovered() {
+					eye.Background(ui.Hex(hoverBg))
+				}
+				eye.Children(func() {
+					ui.Icon(c, icon).FontSize(16).TextColor(t.TextMuted)
+				})
+				if eye.Clicked() {
+					a.showSyncSecret = !a.showSyncSecret
+					a.update()
+				}
+			})
+		})
+	})
 }
 
 func (a *app) s3SyncFields(c *ui.Context) {
@@ -156,39 +203,6 @@ func (a *app) s3SyncFields(c *ui.Context) {
 		})
 		ui.Text(c, "分享时把文档导出成 PDF 上传到这里；分享桶需允许公开读取，备份桶仍可保持私有。").
 			FontSize(12).TextColor(t.TextMuted)
-	})
-}
-
-func (a *app) dirSyncFields(c *ui.Context) {
-	t := c.Theme()
-	s := &a.cfg.Sync
-	label := "挂载点"
-	placeholder := "/Volumes/notes"
-	hint := "先在本机挂载 NFS 共享，再选择挂载后的文件夹。"
-	if s.Provider == remote.ProviderSMB {
-		label = "共享目录"
-		hint = "先在 Finder 中连接服务器（⌘K）挂载 SMB 共享，再选择挂载后的文件夹。"
-	}
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).Children(func() {
-			ui.TextInput(c, &s.MountPath).Label(label).Placeholder(placeholder).Grow(1)
-			if ui.Button(c, "选择…").Clicked() {
-				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-					Parent:      a.win,
-					Title:       "选择" + label,
-					ButtonLabel: "选择",
-					Directory:   true,
-				})
-				if err != nil {
-					a.syncNote.set(err.Error(), true)
-				} else if len(paths) > 0 {
-					s.MountPath = paths[0]
-				}
-				a.update()
-			}
-		})
-		ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
 	})
 }
 
