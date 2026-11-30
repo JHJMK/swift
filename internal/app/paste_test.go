@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -127,5 +128,82 @@ func TestWebClipboardPayloadOfPlainText(t *testing.T) {
 	got := webClipboardPayload(transfer.TextData("纯文本\n第二行"))
 	if got.HTML != "" || got.Markdown != "" || got.Text != "纯文本\n第二行" {
 		t.Fatalf("payload = %+v", got)
+	}
+}
+
+// fakeClipboard makes the fallback read a clipboard of the test's own:
+// the combined read fails, as a broken rich representation makes it.
+func fakeClipboard(t *testing.T, text, html string, formats map[transfer.Format][]byte) {
+	t.Helper()
+	oldAll, oldText, oldHTML, oldFormat := clipboardReadAll, clipboardText, clipboardHTML, clipboardFormat
+	t.Cleanup(func() {
+		clipboardReadAll, clipboardText, clipboardHTML, clipboardFormat = oldAll, oldText, oldHTML, oldFormat
+	})
+	clipboardReadAll = func(...transfer.Format) (transfer.Data, error) {
+		return transfer.Data{}, errors.New("unreadable")
+	}
+	clipboardText = func() string { return text }
+	clipboardHTML = func() string { return html }
+	clipboardFormat = func(f transfer.Format) []byte { return formats[f] }
+}
+
+// A Windows editor may write an HTML representation this build cannot
+// read (Notepad's rich text, for one). The text must still paste.
+func TestReadClipboardDataKeepsTextWhenHTMLIsUnreadable(t *testing.T) {
+	fakeClipboard(t, "第一行\r\n第二行", "", nil)
+	got := webClipboardPayload(readClipboardData(false))
+	if got.HTML != "" {
+		t.Fatalf("html = %q", got.HTML)
+	}
+	if got.Text != "第一行\r\n第二行" {
+		t.Fatalf("text = %q", got.Text)
+	}
+	plain := webClipboardPayload(readClipboardData(true))
+	if plain.Text != "第一行\r\n第二行" || plain.HTML != "" || plain.Markdown != "" {
+		t.Fatalf("plain = %+v", plain)
+	}
+}
+
+// The fallback still reads rich formats when they are readable.
+func TestReadClipboardDataKeepsRichFormats(t *testing.T) {
+	fakeClipboard(t,
+		"加粗",
+		"<p><strong>加粗</strong></p>",
+		map[transfer.Format][]byte{transfer.Markdown: []byte("**加粗**")},
+	)
+	got := webClipboardPayload(readClipboardData(false))
+	if got.HTML != "<p><strong>加粗</strong></p>" || got.Markdown != "**加粗**" || got.Text != "加粗" {
+		t.Fatalf("clipboard = %+v", got)
+	}
+}
+
+// When the clipboard reads at once, the fallback is not used.
+func TestReadClipboardDataPrefersOneRead(t *testing.T) {
+	oldAll, oldText := clipboardReadAll, clipboardText
+	t.Cleanup(func() { clipboardReadAll, clipboardText = oldAll, oldText })
+	clipboardReadAll = func(...transfer.Format) (transfer.Data, error) {
+		return transfer.TextData("一次读取"), nil
+	}
+	clipboardText = func() string { t.Fatal("fallback read the clipboard"); return "" }
+	got := webClipboardPayload(readClipboardData(false))
+	if got.Text != "一次读取" {
+		t.Fatalf("text = %q", got.Text)
+	}
+}
+
+// A very large HTML fragment is dropped in favour of its text, which is
+// what a webview can take without hitting a message limit.
+func TestWebClipboardPayloadDropsHugeHTML(t *testing.T) {
+	big := "<p>" + strings.Repeat("x", maxClipboardHTML) + "</p>"
+	data := transfer.New(transfer.NewItem(
+		transfer.Bytes(transfer.HTML, []byte(big)),
+		transfer.Bytes(transfer.Text, []byte("正文")),
+	))
+	got := webClipboardPayload(data)
+	if got.HTML != "" {
+		t.Fatalf("huge html kept: %d bytes", len(got.HTML))
+	}
+	if got.Text != "正文" {
+		t.Fatalf("text = %q", got.Text)
 	}
 }

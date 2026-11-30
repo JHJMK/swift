@@ -302,7 +302,7 @@ func settingsHint(section string) string {
 	case settingsDisplay:
 		return "打开文档的模式，以及默认的行距和字号。"
 	case settingsSync:
-		return "填写 S3 的连接信息；凭据只保存在本机。"
+		return "填写 S3 或自建服务的连接信息；凭据只保存在本机。"
 	case settingsLogs:
 		return "只保存在这台电脑，用于排查应用和编辑器问题。"
 	case settingsAbout:

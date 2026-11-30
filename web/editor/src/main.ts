@@ -1076,7 +1076,9 @@ function reloadDocument(payload: ReloadPayload) {
 function insertText(text: string, opts: { block?: boolean; atCursor?: boolean } = {}) {
   if (isReadOnly()) return;
   const { from, to } = view.state.selection.main;
-  let insert = text;
+  // Windows clipboards write CRLF; the page, like every document, reads
+  // lines by LF.
+  let insert = text.replace(/\r\n?/g, "\n");
   if (opts.block) {
     const before = view.state.doc.sliceString(0, from);
     const after = view.state.doc.sliceString(to);
@@ -1371,6 +1373,17 @@ function escapeEditor(): boolean {
   return false;
 }
 
+/** markdownFromHTML converts copied HTML, or returns "" when the
+ * clipboard's HTML cannot be read; the text then pastes as it is. */
+function markdownFromHTML(html: string): string {
+  try {
+    return turndown.turndown(html).trim();
+  } catch (err) {
+    console.warn("clipboard html", err);
+    return "";
+  }
+}
+
 async function handlePaste(event: ClipboardEvent) {
   if (isReadOnly() || !event.clipboardData) return;
   const data = event.clipboardData;
@@ -1390,28 +1403,41 @@ async function handlePaste(event: ClipboardEvent) {
     if (code) {
       event.preventDefault();
       insertText(code.text);
+      return;
+    }
+    // Not code: insert the clipboard's text literally, without the table
+    // and link treatment below.
+    const literal = data.getData("text/plain");
+    if (literal) {
+      event.preventDefault();
+      insertText(literal);
     }
     return;
   }
   if (html && html.trim()) {
-    event.preventDefault();
     const code = pastedCodeHTML(html);
     if (code) {
+      event.preventDefault();
       insertText(fencedCodeBlock(code.text, code.lang), { block: true });
       return;
     }
-    const markdownText = turndown.turndown(html).trim();
-    if (markdownText) insertPastedMarkdown(markdownText);
-    return;
+    const markdownText = markdownFromHTML(html);
+    if (markdownText) {
+      event.preventDefault();
+      insertPastedMarkdown(markdownText);
+      return;
+    }
+    // The HTML was unreadable: let the plain text below paste instead.
   }
   const text = data.getData("text/plain");
   if (text) {
+    const body = text.replace(/\r\n?/g, "\n");
     // A plain Markdown table is inserted with a blank line after it, so
     // its page opens with the table rendered rather than as the active
     // source block. Other text keeps CodeMirror's own paste behavior.
-    if (isMarkdownTable(text)) {
+    if (isMarkdownTable(body)) {
       event.preventDefault();
-      insertText(text.trimEnd() + "\n", { block: true });
+      insertText(body.trimEnd() + "\n", { block: true });
       return;
     }
     // CodeMirror handles plain text, but a URL pasted over a selection
@@ -1495,6 +1521,7 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
   try {
     clip = await bridge.call<ClipboardResult>(`${SERVICE}.ReadClipboard`, plain);
   } catch {
+    toast("无法读取剪贴板");
     return;
   }
   if (!clip || clip.done) return;
@@ -1523,7 +1550,7 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
       insertText(fencedCodeBlock(code.text, code.lang), { block: true });
       return;
     }
-    const markdown = turndown.turndown(clip.html).trim();
+    const markdown = markdownFromHTML(clip.html);
     if (markdown) {
       insertPastedMarkdown(markdown);
       return;
@@ -1545,17 +1572,18 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
  * gets the blank line that renders it, and a URL over a selection
  * becomes a link. */
 function insertFormattedText(text: string): void {
-  if (isMarkdownTable(text)) {
-    insertText(text.trimEnd() + "\n", { block: true });
+  const body = text.replace(/\r\n?/g, "\n");
+  if (isMarkdownTable(body)) {
+    insertText(body.trimEnd() + "\n", { block: true });
     return;
   }
   const { from, to } = view.state.selection.main;
   const selected = view.state.sliceDoc(from, to);
-  if (selected && /^https?:\/\/\S+$/.test(text.trim())) {
-    insertText(`[${selected}](${text.trim()})`);
+  if (selected && /^https?:\/\/\S+$/.test(body.trim())) {
+    insertText(`[${selected}](${body.trim()})`);
     return;
   }
-  insertText(text);
+  insertText(body);
 }
 
 /** menuIcon builds a stroked 24×24 icon, as the app's own menus draw. */
@@ -1678,7 +1706,7 @@ function titleMenuEntries(): ContextMenuEntry[] {
 
 /** insertTitleText puts text in the title, on one line, at its caret. */
 function insertTitleText(text: string): void {
-  const line = text.replace(/\r?\n/g, " ");
+  const line = text.replace(/\r\n?|\n/g, " ");
   if (!line) return;
   els.title.focus();
   document.execCommand("insertText", false, line);

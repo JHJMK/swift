@@ -382,12 +382,12 @@ func TestSettingsRemoteSyncS3Fields(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"服务地址", "区域", "存储桶", "前缀", "Access Key", "Secret Key", "路径式地址"} {
+	for _, want := range []string{"类型", "服务地址", "区域", "存储桶", "前缀", "Access Key", "Secret Key", "路径式地址"} {
 		if !tt.HasText(want) {
 			t.Fatalf("S3 settings lack %q: %q", want, tt.Texts())
 		}
 	}
-	for _, gone := range []string{"类型", "NFS", "SMB", "挂载点"} {
+	for _, gone := range []string{"NFS", "SMB", "挂载点"} {
 		if tt.HasText(gone) {
 			t.Fatalf("settings still offer %q: %q", gone, tt.Texts())
 		}
@@ -590,5 +590,63 @@ func TestSyncSettingsDoNotInterruptRunningSync(t *testing.T) {
 	}
 	if a.syncJob == nil || a.syncJob.settings.IntervalSeconds != 30 {
 		t.Fatalf("new job settings = %+v", a.syncJob)
+	}
+}
+
+// Choosing the app's own server shows its address and token, not the S3
+// bucket fields.
+func TestSettingsRemoteSyncServerFields(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.cfg.Sync = remote.Settings{
+		Enabled:     true,
+		Provider:    remote.ProviderHTTP,
+		ServerURL:   "https://notes.example.com",
+		ServerToken: "tok",
+	}
+	tt := ui.NewTester(a.view, 1180, 760)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("远端同步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, want := range []string{"类型", "自建服务", "服务地址", "访问令牌"} {
+		if !tt.HasText(want) {
+			t.Fatalf("server settings lack %q: %q", want, tt.Texts())
+		}
+	}
+	for _, gone := range []string{"存储桶", "Access Key", "Secret Key", "分享桶（可选）"} {
+		if tt.HasText(gone) {
+			t.Fatalf("server settings show %q: %q", gone, tt.Texts())
+		}
+	}
+	a.settingsOpen = false
+	tt.Frame()
+}
+
+// The server's address and token come back with the app.
+func TestSyncSettingsPersistServer(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.testSyncStore = mustTestStore(t)
+	settings := remote.Settings{
+		Enabled:         true,
+		Provider:        remote.ProviderHTTP,
+		ServerURL:       "https://notes.example.com/vault",
+		ServerToken:     "tok",
+		IntervalSeconds: 30,
+		Manual:          true,
+	}
+	a.cfg.Sync = settings
+	if err := a.applySyncSettings(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.stopSync)
+	loaded := loadConfig()
+	if loaded.Sync.Provider != remote.ProviderHTTP || loaded.Sync.ServerURL != settings.ServerURL {
+		t.Fatalf("settings not saved: %+v", loaded.Sync)
+	}
+	if loaded.Sync.ServerToken != "tok" {
+		t.Fatalf("token not saved: %+v", loaded.Sync)
 	}
 }

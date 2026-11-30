@@ -1,4 +1,5 @@
-// Package remote mirrors a vault to an S3 bucket.
+// Package remote mirrors a vault to an S3 bucket, or to a server of the
+// app's own speaking a small HTTP API.
 //
 // The mirror is one-way, from the vault to the remote. The engine keeps a
 // manifest of what it has sent (size, modification time and content hash
@@ -17,12 +18,15 @@ import (
 	"time"
 )
 
-// Provider is the kind of remote the vault is mirrored to. S3 is the
-// only one: an earlier version could mirror to an NFS or SMB mount, whose
-// settings are turned off when they are read.
+// Provider is the kind of remote the vault is mirrored to. An earlier
+// version could mirror to an NFS or SMB mount, whose settings are turned
+// off when they are read.
 type Provider string
 
-const ProviderS3 Provider = "s3"
+const (
+	ProviderS3   Provider = "s3"
+	ProviderHTTP Provider = "http"
+)
 
 // DefaultInterval is how often the engine checks the vault for changes
 // when Settings.IntervalSeconds leaves it unset.
@@ -64,6 +68,13 @@ type Settings struct {
 	ShareBucket string `json:"shareBucket,omitempty"`
 	// SharePrefix is the key prefix shared PDFs are stored under.
 	SharePrefix string `json:"sharePrefix,omitempty"`
+
+	// ServerURL is the base address of a server of one's own, which
+	// speaks the app's HTTP API instead of S3.
+	ServerURL string `json:"serverUrl,omitempty"`
+	// ServerToken is the bearer token the server expects, if it asks for
+	// one.
+	ServerToken string `json:"serverToken,omitempty"`
 }
 
 // WithDefaults returns s with the values an empty setting stands for.
@@ -82,12 +93,14 @@ func (s Settings) WithDefaults() Settings {
 
 // Migrated turns off the mirror of a settings file from an earlier
 // version that mirrored to an NFS or SMB mount, which is no longer
-// offered: the vault now mirrors to S3 only.
+// offered.
 func (s Settings) Migrated() Settings {
-	if s.Provider != "" && s.Provider != ProviderS3 {
-		s.Provider = ProviderS3
-		s.Enabled = false
+	switch s.Provider {
+	case "", ProviderS3, ProviderHTTP:
+		return s
 	}
+	s.Provider = ProviderS3
+	s.Enabled = false
 	return s
 }
 
@@ -100,6 +113,8 @@ func (s Settings) Normalized() Settings {
 	s.AccessKey = strings.TrimSpace(s.AccessKey)
 	s.SecretKey = strings.TrimSpace(s.SecretKey)
 	s.SessionToken = strings.TrimSpace(s.SessionToken)
+	s.ServerURL = strings.TrimSpace(s.ServerURL)
+	s.ServerToken = strings.TrimSpace(s.ServerToken)
 	if prefix, err := cleanPrefix(s.Prefix); err == nil {
 		s.Prefix = prefix
 	}
@@ -129,25 +144,32 @@ func (s Settings) Validate() error {
 	if !s.Manual && s.IntervalSeconds < 5 {
 		return errors.New("自动检查间隔至少 5 秒")
 	}
-	if _, err := s3Endpoint(s); err != nil {
-		return err
-	}
-	if err := validateBucketName(s.Bucket); err != nil {
-		return err
-	}
-	if _, err := cleanPrefix(s.Prefix); err != nil {
-		return err
-	}
-	if s.ShareBucket != "" {
-		if err := validateBucketName(s.ShareBucket); err != nil {
-			return errors.New("分享桶：" + err.Error())
+	switch s.Provider {
+	case ProviderHTTP:
+		if _, err := serverEndpoint(s.ServerURL); err != nil {
+			return err
 		}
-		if _, err := cleanPrefix(s.SharePrefix); err != nil {
-			return errors.New("分享前缀：" + err.Error())
+	default:
+		if _, err := s3Endpoint(s); err != nil {
+			return err
 		}
-	}
-	if strings.TrimSpace(s.AccessKey) == "" || strings.TrimSpace(s.SecretKey) == "" {
-		return errors.New("请填写 S3 的 Access Key 和 Secret Key")
+		if err := validateBucketName(s.Bucket); err != nil {
+			return err
+		}
+		if _, err := cleanPrefix(s.Prefix); err != nil {
+			return err
+		}
+		if s.ShareBucket != "" {
+			if err := validateBucketName(s.ShareBucket); err != nil {
+				return errors.New("分享桶：" + err.Error())
+			}
+			if _, err := cleanPrefix(s.SharePrefix); err != nil {
+				return errors.New("分享前缀：" + err.Error())
+			}
+		}
+		if strings.TrimSpace(s.AccessKey) == "" || strings.TrimSpace(s.SecretKey) == "" {
+			return errors.New("请填写 S3 的 Access Key 和 Secret Key")
+		}
 	}
 	return nil
 }
@@ -158,7 +180,12 @@ func (s Settings) Store() (Store, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
-	return NewS3Store(s)
+	switch s.Provider {
+	case ProviderHTTP:
+		return NewServerStore(s)
+	default:
+		return NewS3Store(s)
+	}
 }
 
 // ShareStore builds the store exported PDFs go to. It speaks to the same
@@ -166,6 +193,9 @@ func (s Settings) Store() (Store, error) {
 // share bucket and prefix.
 func (s Settings) ShareStore() (*S3Store, error) {
 	s = s.Normalized()
+	if s.Provider != ProviderS3 {
+		return nil, errors.New("公开分享只支持 S3")
+	}
 	if s.ShareBucket == "" {
 		return nil, errors.New("请先在设置里填写分享桶")
 	}
@@ -200,6 +230,12 @@ func validateBucketName(bucket string) error {
 // vault again instead of trusting what the old remote had.
 func (s Settings) Target() string {
 	s = s.Normalized()
+	if s.Provider == ProviderHTTP {
+		if u, err := serverEndpoint(s.ServerURL); err == nil {
+			return "http:" + serverURLKey(u)
+		}
+		return "http:" + strings.TrimSpace(s.ServerURL)
+	}
 	// The resolved endpoint matters: the same custom address with another
 	// region is another place, and so is Amazon's own endpoint in another
 	// region.
@@ -216,6 +252,12 @@ func (s Settings) Target() string {
 // Describe names the remote for people.
 func (s Settings) Describe() string {
 	s = s.Normalized()
+	if s.Provider == ProviderHTTP {
+		if u, err := serverEndpoint(s.ServerURL); err == nil {
+			return "自建服务 · " + u.Host + strings.TrimSuffix(u.EscapedPath(), "/")
+		}
+		return "自建服务"
+	}
 	where := s.Bucket
 	if s.Prefix != "" {
 		where += "/" + s.Prefix

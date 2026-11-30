@@ -10,6 +10,29 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 )
 
+// The clipboard reads, with tests replacing them for a fake clipboard.
+// The fallback reads one representation at a time: a Windows editor that
+// writes an HTML or RTF representation this build cannot read must not
+// take the plain text with it.
+var (
+	clipboardReadAll = func(formats ...transfer.Format) (transfer.Data, error) {
+		return mygo.Clipboard.Read(formats...)
+	}
+	clipboardText   = func() string { return mygo.Clipboard.ReadText() }
+	clipboardHTML   = func() string { return mygo.Clipboard.ReadHTML() }
+	clipboardFormat = func(f transfer.Format) []byte {
+		data, err := mygo.Clipboard.Read(f)
+		if err != nil {
+			return nil
+		}
+		b, err := data.Read(f)
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+)
+
 // pasteFromMenu pastes into the editor: an image on the clipboard becomes
 // an attachment, and other content goes in as rich text. The menu's Paste
 // item is enabled only while the editor has the focus, so text fields keep
@@ -36,10 +59,7 @@ func (a *app) pasteFromMenu() {
 		return
 	}
 
-	data, err := mygo.Clipboard.Read(transfer.HTML, richtext.RTF, transfer.Markdown, transfer.Text)
-	if err != nil {
-		return
-	}
+	data := readClipboardData(false)
 	if b, err := data.Read(transfer.HTML); err == nil && len(b) > 0 {
 		a.replaceSelection(richtext.ParseHTML(string(b)))
 		return
@@ -60,15 +80,11 @@ func (a *app) pasteFromMenu() {
 // pasteTextIntoWeb sends only the clipboard's text to the page, which
 // fills a focused field such as the find bar.
 func (a *app) pasteTextIntoWeb() {
-	data, err := mygo.Clipboard.Read(transfer.Text)
-	if err != nil {
+	text := clipboardText()
+	if text == "" {
 		return
 	}
-	b, err := data.Read(transfer.Text)
-	if err != nil || len(b) == 0 {
-		return
-	}
-	a.sendWebInsertText(string(b), string(b))
+	a.sendWebInsertText(text, text)
 }
 
 // pasteFromMenuWeb asks the page to paste. The page reads the clipboard
@@ -117,24 +133,20 @@ func (a *app) readWebClipboard(plain bool) (webEditorClipboard, error) {
 			return webEditorClipboard{Done: true}, nil
 		}
 	}
-	formats := []transfer.Format{transfer.HTML, transfer.Markdown, richtext.RTF, transfer.Text}
-	if plain {
-		formats = []transfer.Format{transfer.Text}
-	}
-	data, err := mygo.Clipboard.Read(formats...)
-	if err != nil {
-		// An empty clipboard leaves nothing to paste.
-		return webEditorClipboard{}, nil
-	}
-	return webClipboardPayload(data), nil
+	return webClipboardPayload(readClipboardData(plain)), nil
 }
+
+// maxClipboardHTML is the largest HTML fragment the page takes. A much
+// larger one is more likely to run into a webview message limit than to
+// add formatting worth keeping; its text is enough.
+const maxClipboardHTML = 4 << 20
 
 // webClipboardPayload picks what the page can insert: HTML to convert as
 // a native paste does, Markdown when the clipboard offers it or only RTF
 // holds the formatting, and the plain text.
 func webClipboardPayload(data transfer.Data) webEditorClipboard {
 	var out webEditorClipboard
-	if b, err := data.Read(transfer.HTML); err == nil {
+	if b, err := data.Read(transfer.HTML); err == nil && len(b) <= maxClipboardHTML {
 		out.HTML = string(b)
 	}
 	if b, err := data.Read(transfer.Markdown); err == nil {
@@ -149,6 +161,40 @@ func webClipboardPayload(data transfer.Data) webEditorClipboard {
 		out.Text = string(b)
 	}
 	return out
+}
+
+// readClipboardData reads the clipboard's representations in one call.
+// When one of them cannot be read (a Windows editor's broken HTML, say),
+// it reads each representation on its own and builds the data from those:
+// the plain text must survive a rich format this build does not parse.
+func readClipboardData(plain bool) transfer.Data {
+	formats := []transfer.Format{transfer.HTML, transfer.Markdown, richtext.RTF, transfer.Text}
+	if plain {
+		formats = []transfer.Format{transfer.Text}
+	}
+	if data, err := clipboardReadAll(formats...); err == nil {
+		return data
+	}
+	var reps []transfer.Representation
+	add := func(f transfer.Format, b []byte) {
+		if len(b) > 0 {
+			reps = append(reps, transfer.Bytes(f, b))
+		}
+	}
+	if text := clipboardText(); text != "" {
+		add(transfer.Text, []byte(text))
+	}
+	if !plain {
+		if html := clipboardHTML(); len(html) <= maxClipboardHTML {
+			add(transfer.HTML, []byte(html))
+		}
+		add(transfer.Markdown, clipboardFormat(transfer.Markdown))
+		add(richtext.RTF, clipboardFormat(richtext.RTF))
+	}
+	if len(reps) == 0 {
+		return transfer.Data{}
+	}
+	return transfer.New(transfer.NewItem(reps...))
 }
 
 func (a *app) pasteImage(png []byte) {
@@ -263,13 +309,7 @@ func (a *app) pasteAndMatchStyle() {
 		return
 	}
 	defer a.update()
-	data, err := mygo.Clipboard.Read(transfer.Text)
-	if err != nil {
-		return
+	if text := clipboardText(); text != "" {
+		a.insertPlainText(text)
 	}
-	b, err := data.Read(transfer.Text)
-	if err != nil || len(b) == 0 {
-		return
-	}
-	a.insertPlainText(string(b))
 }

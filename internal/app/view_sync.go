@@ -4,20 +4,36 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+
+	"swift/internal/remote"
 )
 
 // syncSettingsSection is the remote sync part of the settings window.
 func (a *app) syncSettingsSection(c *ui.Context) {
 	t := c.Theme()
 	s := &a.cfg.Sync
+	if s.Enabled && s.Provider != remote.ProviderS3 && s.Provider != remote.ProviderHTTP {
+		s.Provider = remote.ProviderS3
+	}
 	ui.Column(c).Gap(8).Children(func() {
-		ui.Text(c, "把文档目录单向镜像到 S3：本地改动会自动上传，从回收站彻底删除的文档也会从远端删除。外部引用的知识库不参与同步。").
+		ui.Text(c, "把文档目录单向镜像到远端：本地改动会自动上传，从回收站彻底删除的文档也会从远端删除。外部引用的知识库不参与同步。").
 			FontSize(12).TextColor(t.TextMuted)
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "启用").FontSize(13)
 			sw := ui.Switch(c, &s.Enabled)
 			if sw.Changed() {
+				if s.Enabled && s.Provider == "" {
+					s.Provider = remote.ProviderS3
+				}
+				a.update()
+			}
+			ui.Box(c).Width(10)
+			ui.Text(c, "类型").FontSize(13)
+			label := syncProviderLabel(s.Provider)
+			sel := ui.Select(c, &label, []string{"S3", "自建服务"}).Label("远端类型").Width(110)
+			if sel.Changed() {
+				s.Provider = syncProviderFromLabel(label)
 				a.update()
 			}
 			ui.Box(c).Grow(1)
@@ -47,7 +63,12 @@ func (a *app) syncSettingsSection(c *ui.Context) {
 			return
 		}
 
-		a.s3SyncFields(c)
+		switch s.Provider {
+		case remote.ProviderHTTP:
+			a.serverSyncFields(c)
+		default:
+			a.s3SyncFields(c)
+		}
 	})
 }
 
@@ -58,6 +79,61 @@ func (a *app) syncInput(c *ui.Context, label, placeholder string, value *string,
 	if password {
 		input = input.Password()
 	}
+}
+
+// syncProviderLabel names a provider as the settings show it.
+func syncProviderLabel(provider remote.Provider) string {
+	if provider == remote.ProviderHTTP {
+		return "自建服务"
+	}
+	return "S3"
+}
+
+// syncProviderFromLabel turns the settings' choice back into a provider.
+func syncProviderFromLabel(label string) remote.Provider {
+	if label == "自建服务" {
+		return remote.ProviderHTTP
+	}
+	return remote.ProviderS3
+}
+
+// serverSyncFields sets the address and token of a server of one's own.
+func (a *app) serverSyncFields(c *ui.Context) {
+	t := c.Theme()
+	s := &a.cfg.Sync
+	ui.Column(c).Gap(6).Children(func() {
+		a.syncInput(c, "服务地址", "https://notes.example.com，可带路径前缀", &s.ServerURL, false)
+		ui.Column(c).Gap(3).Children(func() {
+			ui.Text(c, "访问令牌（可选）").FontSize(12).TextColor(t.TextMuted)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				input := ui.TextInput(c, &s.ServerToken).Label("访问令牌").
+					Placeholder("服务端要求时填写，作为 Bearer Token").Grow(1)
+				if !a.showSyncSecret {
+					input = input.Password()
+				}
+				tip := "显示访问令牌"
+				icon := iconEye
+				if a.showSyncSecret {
+					tip = "隐藏访问令牌"
+					icon = iconEyeOff
+				}
+				eye := ui.ButtonBase(c).Label(tip).Tooltip(tip).
+					Width(30).Height(30).Radius(6).Justify(ui.Center).AlignItems(ui.Center)
+				if eye.Hovered() {
+					eye.Background(ui.Hex(hoverBg))
+				}
+				eye.Children(func() {
+					ui.Icon(c, icon).FontSize(16).TextColor(t.TextMuted)
+				})
+				if eye.Clicked() {
+					a.showSyncSecret = !a.showSyncSecret
+					a.update()
+				}
+			})
+		})
+		ui.Text(c, "服务端需实现 PUT / DELETE /v1/files/… 和 /v1/probe/…；完整接口见教程「自建同步服务接口」。").
+			FontSize(12).TextColor(t.TextMuted)
+	})
 }
 
 func (a *app) s3SyncFields(c *ui.Context) {

@@ -176,7 +176,7 @@ func newShareID() string {
 
 // shareConfigured reports whether a document can be shared at all.
 func (a *app) shareConfigured() bool {
-	return a.cfg != nil && a.cfg.Sync.ShareBucket != ""
+	return a.cfg != nil && a.cfg.Sync.Provider == remote.ProviderS3 && a.cfg.Sync.ShareBucket != ""
 }
 
 // openShareDialog shows the share popup of the open document.
