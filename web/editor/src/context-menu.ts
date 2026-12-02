@@ -86,7 +86,25 @@ export function showContextMenu(x: number, y: number, entries: ContextMenuEntry[
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("blur", closeContextMenu);
   window.addEventListener("resize", closeContextMenu);
-  window.addEventListener("scroll", closeContextMenu, true);
+  window.addEventListener("scroll", onScroll, true);
+}
+
+// heldScrolls are page scrolls the editor makes itself, which must not
+// close a menu that is about to be shown over the text.
+let heldScrolls = 0;
+
+/** holdScrollClose lets the next scroll move the page without closing the
+ * menu, as when the editor scrolls to keep a clicked line in place. */
+export function holdScrollClose(): void {
+  heldScrolls++;
+}
+
+function onScroll(): void {
+  if (heldScrolls > 0) {
+    heldScrolls--;
+    return;
+  }
+  closeContextMenu();
 }
 
 /** closeContextMenu hides the menu and drops its listeners. */
@@ -99,7 +117,7 @@ export function closeContextMenu(): void {
   window.removeEventListener("keydown", onKeyDown, true);
   window.removeEventListener("blur", closeContextMenu);
   window.removeEventListener("resize", closeContextMenu);
-  window.removeEventListener("scroll", closeContextMenu, true);
+  window.removeEventListener("scroll", onScroll, true);
 }
 
 /** moveFocus puts the keyboard on an enabled action. */

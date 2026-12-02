@@ -326,6 +326,17 @@ export function tableOnly(lines: string[], fences: Fence[]): TableBlock | null {
   return tables[0].fromLine === first && tables[0].toLine === last ? tables[0] : null;
 }
 
+/** imageSize splits the part of an image reference after `|` into a
+ * caption and a width: `![[a.png|300]]` is 300 pixels wide,
+ * `![[a.png|50%]]` half the page, and `![[a.png|图注]]` a caption. */
+export function imageSize(alias: string): { alt: string; width: string } {
+  const value = alias.trim();
+  if (/^\d{1,5}%$/.test(value) || /^\d{1,5}$/.test(value)) {
+    return { alt: "", width: value };
+  }
+  return { alt: value, width: "" };
+}
+
 /** outlineHeadings lists ATX headings outside code blocks. */
 export function outlineHeadings(lines: string[], fences: Fence[]): OutlineHeading[] {
   const out: OutlineHeading[] = [];

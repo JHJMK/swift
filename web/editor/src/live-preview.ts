@@ -7,6 +7,7 @@ import {
 } from "@codemirror/view";
 import {
   displayLang,
+  imageSize,
   parseFences,
   parseTables,
   tableMarkdown,
@@ -15,6 +16,7 @@ import {
 import { cachedMermaidSvg } from "./mermaid";
 import { renumberOrderedFrom } from "./lists";
 import {
+  codeSpanMarkup,
   findHTMLClose,
   htmlInlineStyle,
   parseHTMLTag,
@@ -69,6 +71,8 @@ export interface LivePreviewOptions {
   assetUrl(ref: string): string;
   copy(text: string): void;
   copyImage(src: string, ref: string): void;
+  /** imageMenu opens the picture's own menu at a point of the page. */
+  imageMenu(x: number, y: number, pos: number, src: string, ref: string): void;
   openLink(url: string): void;
   reveal(pos: number): void;
   preview(): boolean;
@@ -161,6 +165,7 @@ function build(
     assetUrl: options.assetUrl,
     copy: options.copy,
     copyImage: options.copyImage,
+    imageMenu: options.imageMenu,
     remeasure() {
       viewRef?.requestMeasure();
     },
@@ -274,6 +279,21 @@ function build(
             style(base + end, base + end + run, "swift-formatting");
           }
           style(base + i + run, base + end, "swift-inline-code");
+          // Yuque exports inline code wrapped in `<font style=…>`, and a
+          // bold one in `**…**`, inside the backticks. Both are styling
+          // rather than code, so a line being read shows the text alone,
+          // as Yuque does; the source stays whole while the caret is in it.
+          if (!isActive) {
+            const markup = codeSpanMarkup(text.slice(i + run, end));
+            if (markup) {
+              for (const [from, to] of markup.hidden) {
+                hide(base + i + run + from, base + i + run + to);
+              }
+              if (markup.bold) {
+                style(base + i + run + markup.bold[0], base + i + run + markup.bold[1], "swift-strong");
+              }
+            }
+          }
           i = end + run;
           continue;
         }
@@ -297,9 +317,10 @@ function build(
           const alias = inner.split("|")[1]?.trim() ?? "";
           if (isImageRef(target)) {
             const resolved = inlineAssetUrl(target) || options.assetUrl(target);
+            const size = imageSize(alias);
             decos.push(
               Decoration.replace({
-                widget: new ImageWidget(resolved, alias || target, base + i, false, target, ctx),
+                widget: new ImageWidget(resolved, size.alt || target, base + i, false, target, ctx, "", size.width),
               }).range(base + i, base + end + 2),
             );
             atomicRanges.push(Decoration.mark({}).range(base + i, base + end + 2));
@@ -328,13 +349,14 @@ function build(
         if (close > 0) {
           const end = text.indexOf(")", close + 2);
           if (end > 0) {
-            const alt = text.slice(i + 2, close);
+            const parts = text.slice(i + 2, close).split("|");
+            const size = imageSize(parts[1] ?? "");
             const url = text.slice(close + 2, end);
             const resolved = inlineAssetUrl(url) || options.assetUrl(url);
             if (resolved) {
               decos.push(
                 Decoration.replace({
-                  widget: new ImageWidget(resolved, alt, base + i, false, url.trim().replace(/^<|>$/g, ""), ctx),
+                  widget: new ImageWidget(resolved, parts[0].trim(), base + i, false, url.trim().replace(/^<|>$/g, ""), ctx, "", size.width),
                 }).range(base + i, base + end + 1),
               );
               if (end + 1 > i) {
@@ -752,10 +774,12 @@ function build(
       const indent = imageOnly[1];
       const url = imageOnly[3].trim();
       const resolved = inlineAssetUrl(url) || options.assetUrl(url);
+      const parts = imageOnly[2].split("|");
+      const size = imageSize(parts[1] ?? "");
       if (resolved) {
         decos.push(
           Decoration.replace({
-            widget: new ImageWidget(resolved, imageOnly[2], line.from, true, url, ctx, indent),
+            widget: new ImageWidget(resolved, parts[0].trim(), line.from, true, url, ctx, indent, size.width),
             block: true,
           }).range(line.from, line.to),
         );
@@ -770,9 +794,10 @@ function build(
       const alias = inner.split("|")[1]?.trim() ?? "";
       if (isImageRef(target)) {
         const resolved = inlineAssetUrl(target) || options.assetUrl(target);
+        const size = imageSize(alias);
         decos.push(
           Decoration.replace({
-            widget: new ImageWidget(resolved, alias || target, line.from, true, target, ctx, indent),
+            widget: new ImageWidget(resolved, size.alt || target, line.from, true, target, ctx, indent, size.width),
             block: true,
           }).range(line.from, line.to),
         );
@@ -829,10 +854,10 @@ function build(
       continue;
     }
 
-    const list = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(.*)$/.exec(text);
+    const list = /^(\s*)([-*+]|(?:\d{1,9}|[a-z])[.)])(\s+)(.*)$/.exec(text);
     if (list) {
       const indent = list[1].length;
-      const numbered = /\d/.test(list[2]);
+      const numbered = !/^[-*+]$/.test(list[2]);
       const contentStart = indent + list[2].length + list[3].length;
       const depth = Math.min(8, Math.floor(indent / 2));
       addLine(n, `swift-list-line swift-list-depth-${depth}${isActive ? " swift-active-line" : ""}`);

@@ -55,13 +55,18 @@ import { assetUrl, clipboardFiles, isImageFile } from "./runtime";
 import {
   SEPARATOR,
   closeContextMenu,
+  holdScrollClose,
   showContextMenu,
   type ContextMenuEntry,
 } from "./context-menu";
 import {
+  alphaLabel,
+  parseOrderedLine,
   readBlockLine,
+  renumberOrderedFrom,
   transformBlockLines,
   type BlockKind,
+  type OrderedStyle,
 } from "./lists";
 import {
   attachView,
@@ -408,6 +413,38 @@ const obsidianHighlightStyle = HighlightStyle.define([
   { tag: t.invalid, color: "#c41f36" },
 ]);
 
+/** alphaListEnter continues a lettered list on Enter, and ends it on an
+ * empty item, as CodeMirror does for a numbered one. */
+function alphaListEnter(view: EditorView): boolean {
+  if (isReadOnly()) return false;
+  const sel = view.state.selection.main;
+  if (!sel.empty || sel.head !== view.state.doc.lineAt(sel.head).to) return false;
+  const line = view.state.doc.lineAt(sel.head);
+  const match = /^(\s*)([a-z])([.)])(\s+)(.*)$/.exec(line.text);
+  if (!match) return false;
+  const content = match[5];
+  // An empty item ends the list: the marker goes and the caret stays.
+  if (content.trim() === "") {
+    view.dispatch({
+      changes: { from: line.from, to: line.to, insert: match[1] },
+      selection: { anchor: line.from + match[1].length },
+    });
+    return true;
+  }
+  const ordinal = match[2].charCodeAt(0) - 96 + 1;
+  const next = alphaLabel(ordinal);
+  const insert = `\n${match[1]}${next}${match[3]} `;
+  view.dispatch({
+    changes: { from: sel.head, insert },
+    selection: { anchor: sel.head + insert.length },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  // The items below now follow the new one.
+  renumberListFrom(line.number + 1, ordinal);
+  return true;
+}
+
 function makeEditorState(doc: string): EditorState {
   return EditorState.create({
     doc,
@@ -456,6 +493,7 @@ function makeEditorState(doc: string): EditorState {
         { key: "Backspace", run: (view) => deleteFencePair(view, false) },
         { key: "Delete", run: (view) => deleteFencePair(view, true) },
         { key: "Enter", run: fenceEnter },
+        { key: "Enter", run: alphaListEnter },
         { key: "Mod-a", run: selectCodeBlock },
         {
           key: "Shift-Mod-v",
@@ -477,6 +515,9 @@ function makeEditorState(doc: string): EditorState {
         preview: () => previewMode,
         editing: () => !isReadOnly(),
         indentMarks: () => settings.indentMarks,
+        imageMenu: (x, y, pos, src, ref) => {
+          showContextMenu(x, y, imageMenuEntries(pos, src, ref));
+        },
       }),
       search({ top: true }),
       keymap.of([
@@ -719,6 +760,26 @@ els.editor.addEventListener(
   true,
 );
 
+/** settleAfterReflow scrolls the page so pos keeps the screen height it
+ * had before the layout above it changed, as when a code block's ``` lines
+ * expand under the caret. Without it the line under the pointer moves. */
+function settleAfterReflow(pos: number, before: number) {
+  view.requestMeasure({
+    read(v) {
+      const coords = v.coordsAtPos(pos);
+      return coords ? coords.top - before : 0;
+    },
+    write(delta) {
+      if (Math.abs(delta) < 0.5) return;
+      const before = els.scroller.scrollTop;
+      els.scroller.scrollTop = before + delta;
+      // Only a page that actually scrolled sends the event, and this
+      // scroll is the editor's own: a menu that is already up stays up.
+      if (els.scroller.scrollTop !== before) holdScrollClose();
+    },
+  });
+}
+
 window.addEventListener(
   "mouseup",
   () => {
@@ -728,22 +789,12 @@ window.addEventListener(
       // Releasing the hold shows the ``` lines of the block the click
       // entered. They take more room than the spacers they replace, so the
       // code below moves down by about a line, which would leave the caret
-      // under the next line instead of under the pointer. Scroll by the
-      // same amount, so the line the reader clicked stays where it was.
+      // under the next line instead of under the pointer.
       const head = view.state.selection.main.head;
       const before = view.coordsAtPos(head)?.top ?? null;
       holdingCodeFences = false;
       view.dispatch({ effects: holdCodeFences.of(false) });
-      if (before === null) return;
-      view.requestMeasure({
-        read(v) {
-          const coords = v.coordsAtPos(head);
-          return coords ? coords.top - before : 0;
-        },
-        write(delta) {
-          if (Math.abs(delta) > 0.5) els.scroller.scrollTop += delta;
-        },
-      });
+      if (before !== null) settleAfterReflow(head, before);
     }, 0);
   },
   true,
@@ -1042,10 +1093,24 @@ async function prefetchMermaid() {
 }
 
 let revealRaf = 0;
+// lastPointerAt is when the page last saw a press, so a caret the reader
+// clicked stays where they clicked it.
+let lastPointerAt = 0;
+els.editor.addEventListener("mousedown", () => {
+  lastPointerAt = performance.now();
+}, true);
+window.addEventListener("mouseup", () => {
+  lastPointerAt = performance.now();
+}, true);
 function revealCursorSoon() {
   if (revealRaf) return;
   revealRaf = window.requestAnimationFrame(() => {
     revealRaf = 0;
+    // A click lands where the reader can already see it. Scrolling for it
+    // would move the text right after the click, under the pointer, which
+    // is what makes a line feel like it jumped. Only the caret moved by
+    // the keyboard scrolls the page.
+    if (performance.now() - lastPointerAt < 500) return;
     const head = view.state.selection.main.head;
     revealPosition(head);
   });
@@ -1710,6 +1775,7 @@ function openContextMenu(event: MouseEvent) {
     closeBlockMenu();
     let x = event.clientX;
     let y = event.clientY;
+    let menuPos = view.state.selection.main.head;
     // A right click moves the caret, as a native editor's does, unless it
     // lands inside an existing selection. A menu the keyboard opened has
     // no point of the page: it opens at the caret.
@@ -1722,11 +1788,17 @@ function openContextMenu(event: MouseEvent) {
     } else {
       const selection = view.state.selection.main;
       const pos = view.posAtCoords({ x, y });
+      if (pos !== null) menuPos = pos;
       if (pos !== null && (pos < selection.from || pos > selection.to)) {
+        // The click may land in a code block whose ``` lines are hidden;
+        // they expand once the caret is inside, which moves the line the
+        // menu is over. Scroll so it stays put under the menu.
+        const before = view.coordsAtPos(pos)?.top ?? null;
         view.dispatch({ selection: { anchor: pos } });
+        if (before !== null) settleAfterReflow(pos, before);
       }
     }
-    showContextMenu(x, y, editorMenuEntries(target));
+    showContextMenu(x, y, editorMenuEntries(target, menuPos));
     return;
   }
   // Fields of the page, the find bar most of all, keep the system menu.
@@ -1813,8 +1885,49 @@ function selectTitleText(): void {
   els.title.focus();
 }
 
-/** editorMenuEntries lists what the document's right-click menu offers. */
-function editorMenuEntries(target: HTMLElement): ContextMenuEntry[] {
+/** imageMenuEntries is the menu of a picture: copy it, or set how wide it
+ * draws. The width is written into the Markdown, as Obsidian writes it. */
+function imageMenuEntries(pos: number, src: string, ref: string): ContextMenuEntry[] {
+  const width = (value: string) => () => setImageWidth(pos, value);
+  return [
+    { label: "复制图片", icon: menuIcons.copy, run: () => copyImage(src, ref) },
+    SEPARATOR,
+    { label: "原始大小", run: width("") },
+    { label: "25% 宽度", run: width("25%") },
+    { label: "50% 宽度", run: width("50%") },
+    { label: "75% 宽度", run: width("75%") },
+    { label: "100% 宽度", run: width("100%") },
+  ];
+}
+
+/** setImageWidth rewrites the image reference on the line at pos so it
+ * draws at width, or at its own size when width is empty. */
+function setImageWidth(pos: number, width: string) {
+  if (isReadOnly()) return;
+  const line = view.state.doc.lineAt(pos);
+  const text = line.text;
+  const wiki = /!\[\[([^\]]+)\]\]/.exec(text);
+  if (wiki) {
+    const target = wiki[1].split("|")[0].trim();
+    const next = width ? `![[${target}|${width}]]` : `![[${target}]]`;
+    view.dispatch({ changes: { from: line.from + wiki.index, to: line.from + wiki.index + wiki[0].length, insert: next } });
+    view.focus();
+    return;
+  }
+  const standard = /!\[([^\]]*)\]\(([^)]+)\)/.exec(text);
+  if (!standard) return;
+  const alt = standard[1].split("|")[0].trim();
+  const nextAlt = width ? `${alt}|${width}` : alt;
+  const next = `![${nextAlt}](${standard[2]})`;
+  view.dispatch({
+    changes: { from: line.from + standard.index, to: line.from + standard.index + standard[0].length, insert: next },
+  });
+  view.focus();
+}
+
+/** editorMenuEntries lists what the document's right-click menu offers at
+ * pos, where the caret would go. */
+function editorMenuEntries(target: HTMLElement, pos: number): ContextMenuEntry[] {
   const selection = view.state.selection.main;
   const hasSelection = !selection.empty;
   const readOnly = isReadOnly();
@@ -1867,7 +1980,77 @@ function editorMenuEntries(target: HTMLElement): ContextMenuEntry[] {
       view.focus();
     },
   });
+  if (!readOnly) entries.push(...orderedListMenuEntries(pos));
   return entries;
+}
+
+/** orderedListMenuEntries is the numbering group of an ordered list item:
+ * carry on from the list above, start again at 1, or set the number. */
+function orderedListMenuEntries(pos: number): ContextMenuEntry[] {
+  const doc = view.state.doc;
+  if (pos < 0 || pos > doc.length) return [];
+  const line = doc.lineAt(pos);
+  const item = parseOrderedLine(line.text);
+  if (!item) return [];
+  return [
+    SEPARATOR,
+    {
+      label: "继续编号",
+      run: () => {
+        const prev = previousOrdered(line.number);
+        renumberListFrom(line.number, (prev?.number ?? 0) + 1, prev?.style);
+      },
+    },
+    {
+      label: "开始新列表",
+      run: () => renumberListFrom(line.number, 1),
+    },
+    {
+      label: "修改编号值…",
+      run: () => editListNumber(line.number),
+    },
+  ];
+}
+
+/** previousOrdered is the last ordered item above the line, skipping blank
+ * lines, so a new list can carry on from it. */
+function previousOrdered(before: number): { number: number; style: OrderedStyle } | null {
+  const doc = view.state.doc;
+  for (let n = before - 1; n >= 1; n--) {
+    const text = doc.line(n).text;
+    if (text.trim() === "") continue;
+    const item = parseOrderedLine(text);
+    if (item) return { number: item.number, style: item.style };
+    break;
+  }
+  return null;
+}
+
+/** renumberListFrom renumbers the ordered item at lineNumber and the
+ * items under it, in the list's own style unless style asks for another. */
+function renumberListFrom(lineNumber: number, start: number, style?: OrderedStyle) {
+  const doc = view.state.doc;
+  const lines: string[] = [];
+  for (let n = lineNumber; n <= doc.lines; n++) lines.push(doc.line(n).text);
+  const next = renumberOrderedFrom(lines, 0, start, style);
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (let i = 0; i < next.length; i++) {
+    if (next[i] === lines[i]) continue;
+    const line = doc.line(lineNumber + i);
+    changes.push({ from: line.from, to: line.to, insert: next[i] });
+  }
+  if (changes.length > 0) view.dispatch({ changes });
+  view.focus();
+}
+
+/** editListNumber opens the marker's own field on the caret's line. */
+function editListNumber(lineNumber: number) {
+  const marker = view.dom.querySelector<HTMLElement>(".cm-line.swift-active-line .swift-list-number");
+  if (!marker) {
+    view.dispatch({ selection: { anchor: view.state.doc.line(lineNumber).from } });
+    return;
+  }
+  marker.click();
 }
 
 /** runEditorCommand runs the web view's own cut or copy on the selection. */

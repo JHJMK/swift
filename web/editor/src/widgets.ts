@@ -25,6 +25,8 @@ export interface WidgetContext {
   copy(text: string): void;
   /** copyImage puts the picture itself on the clipboard, not its path. */
   copyImage(src: string, ref: string): void;
+  /** imageMenu opens the picture's own menu: copy it, or size it. */
+  imageMenu(x: number, y: number, pos: number, src: string, ref: string): void;
   /** remeasure tells the editor a widget changed height, as a picture
    * loading does, so the text below it stays in step with the caret. */
   remeasure(): void;
@@ -150,18 +152,21 @@ export class ListMarkerWidget extends WidgetType {
   }
 
   /** edit turns the number into a field; Enter renumbers this item and
-   * the ordered items after it at the same indentation. */
+   * the ordered items after it at the same indentation. A lettered list
+   * takes a letter, and counts it as its place in the alphabet. */
   private edit(marker: HTMLElement): void {
     if (marker.querySelector("input")) return;
     const original = this.text;
-    const value = Number.parseInt(original, 10) || 1;
+    const label = original.replace(/[.)]$/, "");
+    const alpha = /^[a-z]$/.test(label);
+    const value = alpha ? label : String(Number.parseInt(label, 10) || 1);
     const input = document.createElement("input");
     input.type = "text";
-    input.inputMode = "numeric";
-    input.pattern = "[0-9]*";
-    input.value = String(value);
+    input.inputMode = alpha ? "text" : "numeric";
+    input.pattern = alpha ? "[a-zA-Z]" : "[0-9]*";
+    input.value = value;
     input.className = "swift-list-number-input";
-    input.style.width = `${Math.max(1.5, String(value).length + 0.5)}ch`;
+    input.style.width = `${Math.max(1.5, value.length + 0.5)}ch`;
     input.setAttribute("aria-label", "列表编号");
     marker.textContent = "";
     marker.classList.add("is-editing");
@@ -180,13 +185,17 @@ export class ListMarkerWidget extends WidgetType {
     const finish = (apply: boolean) => {
       if (done) return;
       done = true;
-      const next = Number.parseInt(input.value, 10);
       marker.classList.remove("is-editing");
+      const typed = input.value.trim().toLowerCase();
+      const next = alpha
+        ? (typed.length === 1 && typed >= "a" && typed <= "z" ? typed.charCodeAt(0) - 96 : 0)
+        : Number.parseInt(typed, 10);
+      const shown = alpha && next > 0 ? String.fromCharCode(96 + ((next - 1) % 26) + 1) : next;
       if (!apply || !Number.isFinite(next) || next < 1) {
         restore();
         return;
       }
-      marker.textContent = `${next}${original.endsWith(")") ? ")" : "."}`;
+      marker.textContent = `${shown}${original.endsWith(")") ? ")" : "."}`;
       this.ctx.renumberList(this.pos, Math.min(999999999, Math.trunc(next)));
     };
     input.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -303,13 +312,15 @@ export class ImageWidget extends WidgetType {
     readonly ctx: WidgetContext,
     /** The indentation of a block image's line, kept as its offset. */
     readonly indent = "",
+    /** width is `300` for 300 pixels or `50%` of the page; "" is natural. */
+    readonly width = "",
   ) {
     super();
   }
 
   eq(other: ImageWidget): boolean {
     return other.src === this.src && other.alt === this.alt && other.block === this.block &&
-      other.ref === this.ref && other.indent === this.indent;
+      other.ref === this.ref && other.indent === this.indent && other.width === this.width;
   }
 
   toDOM(): HTMLElement {
@@ -322,6 +333,9 @@ export class ImageWidget extends WidgetType {
     const img = el("img", "swift-image-el");
     img.alt = this.alt;
     img.loading = "lazy";
+    if (this.width) {
+      img.style.width = /%$/.test(this.width) ? this.width : `${this.width}px`;
+    }
     img.title = this.alt ? `${this.alt}（点击编辑）` : "点击编辑图片";
     // Vault pictures come from the app's asset scheme, another origin.
     // Ask for them in CORS mode (MyGo serves the headers) so a copy can
@@ -344,12 +358,12 @@ export class ImageWidget extends WidgetType {
       e.stopPropagation();
       this.ctx.enter(this.pos);
     });
-    // A right click copies the picture itself, rather than the menu the
-    // web view would show with its address.
+    // A right click opens the picture's own menu, which copies the
+    // picture itself and sets how wide it draws.
     wrap.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.ctx.copyImage(this.src, this.ref);
+      this.ctx.imageMenu(e.clientX, e.clientY, this.pos, this.src, this.ref);
     });
     // Attach the listeners before the source, so a cached picture that is
     // complete at once still triggers a measure.

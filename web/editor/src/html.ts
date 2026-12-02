@@ -196,6 +196,33 @@ export interface InlineHTMLStyle {
   void: boolean;
 }
 
+/** A CodeSpanMarkup says what to leave out of an inline code span that
+ * carries Yuque's styling. */
+export interface CodeSpanMarkup {
+  /** The wrapper tags and the bold delimiters, in span coordinates. */
+  hidden: [number, number][];
+  /** The text between the bold delimiters, if the code was bold. */
+  bold: [number, number] | null;
+}
+
+/** codeSpanMarkup finds the markup Yuque exports inside an inline code
+ * span: it wraps the code in `<font style=…>`, and a bold one in `**…**`.
+ * Yuque shows the text alone, so neither belongs to the code to read. */
+export function codeSpanMarkup(span: string): CodeSpanMarkup | null {
+  if (!/<font\b[^>]*\bstyle\s*=/i.test(span)) return null;
+  const hidden: [number, number][] = [];
+  for (const tag of span.matchAll(/<font\b[^>]*>|<\/font>/gi)) {
+    const at = tag.index ?? 0;
+    hidden.push([at, at + tag[0].length]);
+  }
+  let bold: [number, number] | null = null;
+  if (span.startsWith("**") && span.endsWith("**") && span.length > 4) {
+    hidden.push([0, 2], [span.length - 2, span.length]);
+    bold = [2, span.length - 2];
+  }
+  return { hidden, bold };
+}
+
 const INLINE_TAGS = new Set([
   "a", "abbr", "b", "big", "br", "cite", "code", "del", "dfn", "em",
   "font", "i", "img", "ins", "kbd", "mark", "q", "s", "samp", "small",
