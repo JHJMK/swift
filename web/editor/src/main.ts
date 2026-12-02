@@ -1539,18 +1539,20 @@ async function handlePaste(event: ClipboardEvent) {
   // Take the code out of the HTML when it is there, otherwise let
   // CodeMirror insert the plain text unchanged.
   if (inFencedCode()) {
+    const literal = data.getData("text/plain");
     const code = html ? pastedCodeHTML(html) : null;
+    // The plain text keeps every line. When the HTML only holds one line
+    // but the clipboard's text has more, the HTML markup (spans, say)
+    // lost the breaks the text still has, so the text wins.
+    const htmlFlat = code !== null && !code.text.includes("\n");
+    if (literal && (!code || (htmlFlat && literal.includes("\n")))) {
+      event.preventDefault();
+      insertText(literal);
+      return;
+    }
     if (code) {
       event.preventDefault();
       insertText(code.text);
-      return;
-    }
-    // Not code: insert the clipboard's text literally, without the table
-    // and link treatment below.
-    const literal = data.getData("text/plain");
-    if (literal) {
-      event.preventDefault();
-      insertText(literal);
     }
     return;
   }
@@ -1602,6 +1604,31 @@ function inFencedCode(): boolean {
   return fenceAt(parseFences(lines), line) !== undefined;
 }
 
+/** codeText reads the text of a code container, keeping the line breaks
+ * its HTML draws with <br> or with block elements instead of newlines.
+ * textContent alone would join such a block into one line. */
+function codeText(root: HTMLElement): string {
+  const blockTags = new Set(["DIV", "P", "PRE", "LI", "TR", "SECTION", "ARTICLE"]);
+  let out = "";
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out += node.textContent ?? "";
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    if (node.tagName === "BR") {
+      out += "\n";
+      return;
+    }
+    const block = blockTags.has(node.tagName);
+    if (block && out.length > 0 && !out.endsWith("\n")) out += "\n";
+    node.childNodes.forEach(walk);
+    if (block && out.length > 0 && !out.endsWith("\n")) out += "\n";
+  };
+  root.childNodes.forEach(walk);
+  return out.replace(/\n+$/, "");
+}
+
 /** PastedCode is the text and language a clipboard's HTML holds. */
 interface PastedCode {
   text: string;
@@ -1626,7 +1653,7 @@ function pastedCodeHTML(html: string): PastedCode | null {
   const text =
     lines.length > 0
       ? Array.from(lines, (line) => line.textContent ?? "").join("\n")
-      : container.textContent ?? "";
+      : codeText(container);
   if (!text.trim()) return null;
 
   // Convert only a clipboard that is just the code block. A selection with
