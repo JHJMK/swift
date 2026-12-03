@@ -445,6 +445,31 @@ function alphaListEnter(view: EditorView): boolean {
   return true;
 }
 
+/** listEnterAtStart adds a new item of the same kind above a list item
+ * when Enter comes at its start, as Obsidian does. CodeMirror's own
+ * command leaves a blank line there instead, which is not a list item. */
+function listEnterAtStart(view: EditorView): boolean {
+  if (isReadOnly()) return false;
+  const sel = view.state.selection.main;
+  if (!sel.empty) return false;
+  const line = view.state.doc.lineAt(sel.head);
+  const info = readBlockLine(line.text);
+  if (info.kind !== "bullet" && info.kind !== "task") return false;
+  // An empty item is the way out of a list: let the default command drop
+  // its marker instead of adding another empty one.
+  if (info.content.trim() === "") return false;
+  const contentStart = line.from + info.indent.length + info.prefix.length;
+  if (sel.head > contentStart) return false;
+  const insert = `${info.indent}${info.prefix}\n`;
+  view.dispatch({
+    changes: { from: line.from, insert },
+    selection: { anchor: line.from + insert.length - 1 },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
 function makeEditorState(doc: string): EditorState {
   return EditorState.create({
     doc,
@@ -494,6 +519,7 @@ function makeEditorState(doc: string): EditorState {
         { key: "Delete", run: (view) => deleteFencePair(view, true) },
         { key: "Enter", run: fenceEnter },
         { key: "Enter", run: alphaListEnter },
+        { key: "Enter", run: listEnterAtStart },
         { key: "Mod-a", run: selectCodeBlock },
         {
           key: "Shift-Mod-v",
@@ -780,6 +806,35 @@ function settleAfterReflow(pos: number, before: number) {
   });
 }
 
+// WebKit selects the newline under a right click, which CodeMirror draws
+// as a whole line highlighted past its end. The caret belongs where the
+// menu opened, so that range is dropped as soon as the browser makes it,
+// before the frame that would draw it: folding it after the click showed
+// the highlight for one frame.
+let contextClickPos: number | null = null;
+document.addEventListener("selectionchange", () => {
+  if (contextClickPos === null) return;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return;
+  const pos = contextClickPos;
+  contextClickPos = null;
+  view.dispatch({ selection: { anchor: pos } });
+});
+window.addEventListener(
+  "mouseup",
+  (event) => {
+    if (event.button !== 2) return;
+    const pos = contextClickPos;
+    contextClickPos = null;
+    if (pos === null) return;
+    const sel = view.state.selection.main;
+    if (sel.from === pos && sel.to === pos + 1) {
+      view.dispatch({ selection: { anchor: pos } });
+    }
+  },
+  true,
+);
+
 window.addEventListener(
   "mouseup",
   () => {
@@ -805,6 +860,9 @@ window.addEventListener(
 els.editor.addEventListener(
   "mousedown",
   (event) => {
+    // Only a left click enters the block: a right click is the menu's,
+    // which must not move the caret into the code below the fence.
+    if (event.button !== 0) return;
     const target = (event.target as HTMLElement | null)?.closest(".swift-fence-spacer");
     if (!(target instanceof HTMLElement)) return;
     event.preventDefault();
@@ -1525,6 +1583,10 @@ function markdownFromHTML(html: string): string {
 }
 
 async function handlePaste(event: ClipboardEvent) {
+  // Fields paste their own text: the find bar sits inside the editor's
+  // element, and its input must get the clipboard, not the note.
+  const target = event.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
   if (isReadOnly() || !event.clipboardData) return;
   const data = event.clipboardData;
   const files = clipboardFiles(data);
@@ -1678,6 +1740,23 @@ function pastedCodeHTML(html: string): PastedCode | null {
   return { text, lang: lang.trim().toLowerCase() };
 }
 
+/** insertIntoField fills the focused input or textarea with text, as a
+ * paste into it does, and reports whether there was one. */
+function insertIntoField(text: string): boolean {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLInputElement) && !(field instanceof HTMLTextAreaElement)) {
+    return false;
+  }
+  if (field.type === "checkbox" || field.type === "radio" || field.readOnly || field.disabled) {
+    return false;
+  }
+  const start = field.selectionStart ?? field.value.length;
+  const end = field.selectionEnd ?? field.value.length;
+  field.setRangeText(text, start, end, "end");
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+
 /** pasteFromClipboard pastes through the app: the page's Paste menu and
  * Shift+Cmd+V read the system clipboard, which the page's own APIs cannot.
  * Rich text becomes Markdown as a native paste does; plain text goes in
@@ -1698,6 +1777,9 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
     insertTitleText(clip.text);
     return;
   }
+  // A field of the page takes the text alone: the find bar's input is a
+  // field, and the clipboard's Markdown belongs in the note, not in it.
+  if (insertIntoField(clip.text)) return;
   // A code block takes the clipboard literally, as a paste with the mouse
   // does: no Markdown escaping and no paragraph breaks between its lines.
   if (inFencedCode()) {
@@ -1803,9 +1885,9 @@ function openContextMenu(event: MouseEvent) {
     let x = event.clientX;
     let y = event.clientY;
     let menuPos = view.state.selection.main.head;
-    // A right click moves the caret, as a native editor's does, unless it
-    // lands inside an existing selection. A menu the keyboard opened has
-    // no point of the page: it opens at the caret.
+    // A right click puts the caret where the menu opens, as a native
+    // editor's does. A menu the keyboard opened has no point of the page:
+    // it opens at the caret.
     if (x === 0 && y === 0) {
       const caret = view.coordsAtPos(view.state.selection.main.head);
       if (caret) {
@@ -1813,16 +1895,20 @@ function openContextMenu(event: MouseEvent) {
         y = caret.bottom + 4;
       }
     } else {
-      const selection = view.state.selection.main;
       const pos = view.posAtCoords({ x, y });
-      if (pos !== null) menuPos = pos;
-      if (pos !== null && (pos < selection.from || pos > selection.to)) {
-        // The click may land in a code block whose ``` lines are hidden;
-        // they expand once the caret is inside, which moves the line the
-        // menu is over. Scroll so it stays put under the menu.
+      contextClickPos = pos;
+      if (pos !== null) {
+        menuPos = pos;
+        // The caret always follows the click, even inside an existing
+        // selection: WebKit selects a whole line of its own on a right
+        // click, and leaving that range would keep it highlighted with
+        // the caret on the next line. The click may also land in a code
+        // block whose ``` lines expand once the caret is inside, which
+        // moves the line the menu is over; scroll so it stays put.
         const before = view.coordsAtPos(pos)?.top ?? null;
         view.dispatch({ selection: { anchor: pos } });
         if (before !== null) settleAfterReflow(pos, before);
+
       }
     }
     showContextMenu(x, y, editorMenuEntries(target, menuPos));

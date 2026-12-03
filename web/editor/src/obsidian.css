@@ -438,9 +438,15 @@ button {
   border-left: 1.5px solid var(--caret-color);
 }
 
-.cm-selectionBackground,
-.cm-content ::selection {
+.cm-selectionBackground {
   background-color: var(--text-selection) !important;
+}
+
+/* The editor draws the selection itself. The browser's own would show a
+   range the editor's state does not have, as after a right click that
+   moved the caret. */
+.cm-content ::selection {
+  background-color: transparent !important;
 }
 
 .cm-selectionLayer {
