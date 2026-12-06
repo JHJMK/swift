@@ -440,6 +440,12 @@ button {
 
 .cm-selectionBackground {
   background-color: var(--text-selection) !important;
+  /* CodeMirror draws a selection only as tall as the text's em box, so a
+     page with generous line height shows gaps above and below it. Fill
+     half the leading on each side, following the line height setting. */
+  box-shadow:
+    0 calc((var(--line-height-normal, 1.5) - 1.125) * 0.5em) 0 var(--text-selection),
+    0 calc((var(--line-height-normal, 1.5) - 1.125) * -0.5em) 0 var(--text-selection);
 }
 
 /* The editor draws the selection itself. The browser's own would show a
