@@ -479,6 +479,11 @@ function makeEditorState(doc: string): EditorState {
       drawSelection(),
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
+      // Cmd+click on macOS adds a caret by default, but here it is the
+      // gesture that opens a link, as in Obsidian: clicking plain text
+      // must leave the one caret where the pointer landed. Option+drag
+      // still draws a rectangular selection.
+      EditorView.clickAddsSelectionRange.of(() => false),
       indentOnInput(),
       bracketMatching(),
       rectangularSelection(),

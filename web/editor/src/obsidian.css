@@ -440,12 +440,25 @@ button {
 
 .cm-selectionBackground {
   background-color: var(--text-selection) !important;
-  /* CodeMirror draws a selection only as tall as the text's em box, so a
-     page with generous line height shows gaps above and below it. Fill
-     half the leading on each side, following the line height setting. */
+}
+
+/* CodeMirror draws the first and last rows of a selection only as tall as
+   the text's em box, leaving half a line of leading empty above and
+   below; the rows between are drawn full height. Fill just those two
+   outer edges, or overlapping fills would double the colour. */
+.cm-selectionLayer > .cm-selectionBackground:first-child {
+  box-shadow: 0 calc((var(--line-height-normal, 1.5) - 1) * -0.5em) 0 var(--text-selection);
+}
+
+.cm-selectionLayer > .cm-selectionBackground:last-child {
+  box-shadow: 0 calc((var(--line-height-normal, 1.5) - 1) * 0.5em) 0 var(--text-selection);
+}
+
+/* A selection of one row is both the first and the last. */
+.cm-selectionLayer > .cm-selectionBackground:first-child:last-child {
   box-shadow:
-    0 calc((var(--line-height-normal, 1.5) - 1.125) * 0.5em) 0 var(--text-selection),
-    0 calc((var(--line-height-normal, 1.5) - 1.125) * -0.5em) 0 var(--text-selection);
+    0 calc((var(--line-height-normal, 1.5) - 1) * -0.5em) 0 var(--text-selection),
+    0 calc((var(--line-height-normal, 1.5) - 1) * 0.5em) 0 var(--text-selection);
 }
 
 /* The editor draws the selection itself. The browser's own would show a
