@@ -10,6 +10,7 @@ import {
   placeholder,
   rectangularSelection,
   crosshairCursor,
+  type ViewUpdate,
 } from "@codemirror/view";
 import {
   defaultKeymap,
@@ -31,9 +32,12 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import {
   closeSearchPanel,
+  getSearchQuery,
   openSearchPanel,
   search,
   searchKeymap,
+  searchPanelOpen,
+  type SearchQuery,
 } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import TurndownService from "turndown";
@@ -618,6 +622,7 @@ function makeEditorState(doc: string): EditorState {
           }
         }
         updateSlashMenu(update);
+        updateSearch(update);
       }),
       EditorView.theme(
         {
@@ -650,75 +655,7 @@ function makeEditorState(doc: string): EditorState {
           ".cm-selectionMatch": { backgroundColor: "rgba(138, 92, 246, 0.12)" },
           ".cm-searchMatch": { backgroundColor: "rgba(255, 208, 0, 0.35)" },
           ".cm-searchMatch.cm-searchMatch-selected": {
-            backgroundColor: "rgba(255, 150, 50, 0.5)",
-          },
-          ".cm-panels": {
-            position: "fixed",
-            zIndex: "20",
-            top: "var(--toolbar-height)",
-            right: "12px",
-            left: "auto",
-            backgroundColor: "transparent",
-          },
-          ".cm-panel.cm-search": {
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            gap: "4px",
-            margin: "2px 14px",
-            padding: "6px 8px",
-            backgroundColor: "var(--background-primary)",
-            border: "1px solid var(--background-modifier-border)",
-            borderRadius: "8px",
-            boxShadow: "0 4px 18px rgba(0, 0, 0, 0.12)",
-            fontFamily: "var(--font-interface)",
-            fontSize: "13px",
-            color: "var(--text-normal)",
-          },
-          ".cm-panel.cm-search input": {
-            height: "26px",
-            padding: "2px 7px",
-            border: "1px solid var(--background-modifier-border)",
-            borderRadius: "5px",
-            outline: "none",
-            backgroundColor: "var(--background-primary)",
-            color: "var(--text-normal)",
-            fontSize: "13px",
-            fontFamily: "var(--font-interface)",
-          },
-          ".cm-panel.cm-search input:focus": {
-            borderColor: "var(--interactive-accent)",
-          },
-          ".cm-panel.cm-search button": {
-            height: "26px",
-            minWidth: "26px",
-            padding: "0 6px",
-            border: "0",
-            borderRadius: "5px",
-            background: "transparent",
-            color: "var(--text-muted)",
-            fontFamily: "var(--font-interface)",
-            fontSize: "12px",
-            cursor: "default",
-          },
-          ".cm-panel.cm-search button:hover": {
-            backgroundColor: "var(--background-modifier-hover)",
-            color: "var(--text-normal)",
-          },
-          ".cm-panel.cm-search label": {
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "2px",
-            color: "var(--text-muted)",
-            fontSize: "12px",
-          },
-          ".cm-panel.cm-search br": { display: "none" },
-          ".cm-panel.cm-search [name=close]": {
-            position: "absolute",
-            top: "2px",
-            right: "2px",
-            fontSize: "14px",
-            lineHeight: "14px",
+            backgroundColor: "var(--text-selection)",
           },
           ".cm-tooltip": {
             border: "1px solid var(--background-modifier-border)",
@@ -733,6 +670,84 @@ function makeEditorState(doc: string): EditorState {
   });
 }
 
+/** searchMatches lists every match of a query, up to a cap; null when
+ * there are more than that. */
+function searchMatches(
+  state: EditorState,
+  query: SearchQuery,
+): Array<{ from: number; to: number }> | null {
+  const out: Array<{ from: number; to: number }> = [];
+  const cursor = query.getCursor(state);
+  for (let m = cursor.next(); !m.done; m = cursor.next()) {
+    if (out.length >= 10000) return null;
+    out.push({ from: m.value.from, to: m.value.to });
+  }
+  return out;
+}
+
+/** updateSearch keeps the find bar's counter current and, when the query
+ * changes, selects the first match from the caret so the page shows it
+ * as a selected range rather than just a marked one. */
+function updateSearch(update: ViewUpdate): void {
+  const state = update.state;
+  if (!searchPanelOpen(state)) return;
+  const query = getSearchQuery(state);
+  const before = getSearchQuery(update.startState);
+  const opened = !searchPanelOpen(update.startState);
+  const sameQuery =
+    query.search === before.search &&
+    query.caseSensitive === before.caseSensitive &&
+    query.regexp === before.regexp &&
+    query.wholeWord === before.wholeWord &&
+    query.literal === before.literal;
+  if ((opened || !sameQuery) && query.valid && query.search) {
+    const matches = searchMatches(state, query);
+    if (matches && matches.length > 0) {
+      const pos = state.selection.main.from;
+      const match = matches.find((m) => m.from >= pos) ?? matches[0];
+      const doc = state.doc;
+      queueMicrotask(() => {
+        if (view.state.doc !== doc) return;
+        view.dispatch({
+          selection: { anchor: match.from, head: match.to },
+          effects: EditorView.scrollIntoView(match.from),
+        });
+      });
+    }
+  }
+  updateSearchCount(state);
+}
+
+/** updateSearchCount writes "1/13" — the current match and the total —
+ * into the find panel. */
+function updateSearchCount(state: EditorState): void {
+  const panel = document.querySelector<HTMLElement>(".cm-panel.cm-search");
+  if (!panel) return;
+  let count = panel.querySelector<HTMLElement>(".swift-search-count");
+  if (!count) {
+    count = document.createElement("span");
+    count.className = "swift-search-count";
+    panel.querySelector<HTMLElement>('input[name="search"]')?.after(count);
+  }
+  const query = getSearchQuery(state);
+  if (!query.search || !query.valid) {
+    count.textContent = "";
+    return;
+  }
+  const matches = searchMatches(state, query);
+  if (!matches) {
+    count.textContent = "10000+";
+    return;
+  }
+  if (matches.length === 0) {
+    count.textContent = "无结果";
+    return;
+  }
+  const selection = state.selection.main;
+  const index = matches.findIndex((m) => m.from === selection.from && m.to === selection.to);
+  count.textContent = index >= 0 ? `${index + 1}/${matches.length}` : `–/${matches.length}`;
+}
+
 const view = new EditorView({
   state: makeEditorState(""),
   parent: els.editor,
@@ -745,13 +760,57 @@ attachView(view);
 // of the view instead. The panel's own listeners travel with it.
 const searchPanels = new MutationObserver(() => {
   const panels = els.editor.querySelector<HTMLElement>(".cm-panels");
-  if (!panels || panels.parentElement === document.body) return;
+  if (!panels) return;
+  const panel = panels.querySelector<HTMLElement>(".cm-panel.cm-search");
+  if (panel) arrangeSearchPanel(panel);
+  if (panels.parentElement === document.body) return;
   for (const old of document.querySelectorAll<HTMLElement>("body > .cm-panels")) {
     if (old !== panels) old.remove();
   }
   document.body.appendChild(panels);
   panels.querySelector<HTMLInputElement>('input[name="search"]')?.focus();
 });
+
+/** arrangeSearchPanel lays the find panel out as two rows: the field
+ * with its counter and arrows, then the options. CodeMirror creates all
+ * its parts flat; the row wrappers let the panel read as a small form. */
+function arrangeSearchPanel(panel: HTMLElement): void {
+  if (panel.dataset.arranged === "1") return;
+  panel.dataset.arranged = "1";
+  const field = panel.querySelector<HTMLInputElement>('input[name="search"]');
+  const next = panel.querySelector<HTMLButtonElement>('button[name="next"]');
+  const prev = panel.querySelector<HTMLButtonElement>('button[name="prev"]');
+  const all = panel.querySelector<HTMLButtonElement>('button[name="select"]');
+  const close = panel.querySelector<HTMLButtonElement>('button[name="close"]');
+  if (!field || !next || !prev) return;
+
+  const main = document.createElement("div");
+  main.className = "swift-search-row swift-search-main";
+  main.append(field);
+  const count = panel.querySelector<HTMLElement>(".swift-search-count");
+  if (count) main.append(count);
+
+  const nav = document.createElement("div");
+  nav.className = "swift-search-nav";
+  const chevron = (d: string) =>
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+  prev.innerHTML = chevron("m18 15-6-6-6 6");
+  prev.title = "上一个";
+  next.innerHTML = chevron("m6 9 6 6 6-6");
+  next.title = "下一个";
+  nav.append(prev, next);
+  main.append(nav);
+  if (close) main.append(close);
+
+  const options = document.createElement("div");
+  options.className = "swift-search-row swift-search-options";
+  options.append(...Array.from(panel.querySelectorAll<HTMLElement>("label")));
+  if (all) {
+    all.classList.add("swift-search-all");
+    options.append(all);
+  }
+  panel.append(main, options);
+}
 searchPanels.observe(els.editor, { childList: true, subtree: true });
 
 // The find bar is a page field, so Edit > Paste has to stay available
