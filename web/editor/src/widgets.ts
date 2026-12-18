@@ -5,6 +5,7 @@ import type { TableBlock } from "./markdown";
 // These hooks let a window blur or close write them back before the page
 // goes away.
 const tableCommitHooks = new Map<HTMLElement, () => void>();
+const tableSelectionHooks = new Map<HTMLElement, () => void>();
 let tableCommitWatching = false;
 
 function watchTableCommit(dom: HTMLElement, commit: () => void): void {
@@ -437,6 +438,7 @@ export class TableWidget extends WidgetType {
 
   toDOM(): HTMLElement {
     const wrap = el("div", "swift-table-wrap");
+    wrap.dataset.tableLine = String(this.table.fromLine);
     const tableEl = el("table", "swift-table");
     const cells: Array<{ cell: HTMLTableCellElement; row: number; col: number }> = [];
     let dirty = false;
@@ -450,6 +452,8 @@ export class TableWidget extends WidgetType {
     let commitTimer = 0;
     let width = Math.max(this.table.header.length, this.table.align.length);
     for (const row of this.table.rows) width = Math.max(width, row.length);
+    const widths = this.table.widths ?? [];
+    const heights = this.table.heights ?? [];
 
     const valueAt = (row: number, col: number) =>
       row < 0 ? (this.table.header[col] ?? "") : (this.table.rows[row]?.[col] ?? "");
@@ -555,8 +559,174 @@ export class TableWidget extends WidgetType {
       input.setSelectionRange(input.value.length, input.value.length);
     };
 
+    // Clone before a structural change: the rendered widget compares its
+    // table by value, and mutating this one would make the replacement
+    // look equal and reuse the old columns.
+    const copyTable = (): TableBlock => ({
+      ...this.table,
+      header: [...this.table.header],
+      align: [...this.table.align],
+      rows: this.table.rows.map((row) => [...row]),
+      widths: [...widths],
+      heights: [...heights],
+    });
+
+    // A drag across cells selects them as a block; a click (no drag) opens
+    // the cell for editing as before.
+    let selection: { r1: number; c1: number; r2: number; c2: number } | null = null;
+
+    const paintSelection = () => {
+      for (const { cell, row, col } of cells) {
+        const on =
+          selection !== null &&
+          row >= selection.r1 &&
+          row <= selection.r2 &&
+          col >= selection.c1 &&
+          col <= selection.c2;
+        cell.classList.toggle("swift-table-cell-selected", on);
+      }
+    };
+
+    const selectedText = () => {
+      if (!selection) return "";
+      const lines: string[] = [];
+      for (let r = selection.r1; r <= selection.r2; r++) {
+        const parts: string[] = [];
+        for (let c = selection.c1; c <= selection.c2; c++) parts.push(valueAt(r, c));
+        lines.push(parts.join("\t"));
+      }
+      return lines.join("\n");
+    };
+
+    function copySelection(event: ClipboardEvent) {
+      if (!selection || !event.clipboardData) return;
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", selectedText());
+    }
+
+    const clearSelection = () => {
+      if (selection === null) return;
+      selection = null;
+      paintSelection();
+      document.removeEventListener("copy", copySelection, true);
+    };
+
+    const selectCells = (r1: number, c1: number, r2: number, c2: number) => {
+      selection = {
+        r1: Math.min(r1, r2),
+        c1: Math.min(c1, c2),
+        r2: Math.max(r1, r2),
+        c2: Math.max(c1, c2),
+      };
+      paintSelection();
+      document.addEventListener("copy", copySelection, true);
+    };
+
+    const startCellSelect = (
+      cell: HTMLTableCellElement,
+      row: number,
+      col: number,
+      event: MouseEvent,
+    ) => {
+      clearSelection();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let dragging = false;
+      const move = (ev: MouseEvent) => {
+        if (!dragging && Math.abs(ev.clientX - startX) < 4 && Math.abs(ev.clientY - startY) < 4) return;
+        dragging = true;
+        const under = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+        const over = under?.closest<HTMLElement>("[data-table-col]");
+        if (!over || !wrap.contains(over)) return;
+        selectCells(row, col, Number(over.dataset.tableRow), Number(over.dataset.tableCol));
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+        if (!dragging) {
+          clearSelection();
+          openEditor(cell, row, col);
+        }
+      };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    };
+
+    /** beginResize starts dragging a cell's right (column width) or bottom
+     * (row height) edge. */
+    const beginResize = (event: MouseEvent, kind: "col" | "row", row: number, col: number) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const start = kind === "col" ? event.clientX : event.clientY;
+      const head = cells.find((c) => c.row === -1 && c.col === col)?.cell;
+      let startSize = Math.round(
+        kind === "col"
+          ? (head?.getBoundingClientRect().width ?? 0)
+          : (row < 0 ? headRow : (tbody.children[row] as HTMLElement)).getBoundingClientRect().height,
+      );
+      let size = startSize;
+      // Every column is snapshotted before the drag, so dragging one
+      // divider changes only that column and the others keep their width.
+      const columnSizes = Array.from({ length: width }, (_, c) =>
+        Math.round(
+          cells.find((x) => x.row === -1 && x.col === c)?.cell.getBoundingClientRect().width ?? 0,
+        ),
+      );
+      let colEls = Array.from(tableEl.querySelectorAll<HTMLTableColElement>("col"));
+      const ensureCols = () => {
+        if (colEls.length === width) return;
+        const group = document.createElement("colgroup");
+        for (let c = 0; c < width; c++) {
+          const element = document.createElement("col");
+          const measured = Math.round(
+            cells.find((x) => x.row === -1 && x.col === c)?.cell.getBoundingClientRect().width ?? 0,
+          );
+          element.style.width = `${measured}px`;
+          group.appendChild(element);
+        }
+        tableEl.insertBefore(group, tableEl.firstChild);
+        tableEl.style.tableLayout = "fixed";
+        colEls = Array.from(group.querySelectorAll<HTMLTableColElement>("col"));
+      };
+      const move = (ev: MouseEvent) => {
+        const delta = (kind === "col" ? ev.clientX : ev.clientY) - start;
+        size = Math.min(2000, Math.max(kind === "col" ? 40 : 24, Math.round(startSize + delta)));
+        if (kind === "col") {
+          ensureCols();
+          columnSizes[col] = size;
+          const colEl = colEls[col];
+          if (colEl) colEl.style.width = `${size}px`;
+        } else {
+          const tr = row < 0 ? headRow : (tbody.children[row] as HTMLElement);
+          tr.style.height = `${size}px`;
+        }
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+        document.body.classList.remove("swift-table-resizing");
+        const next = copyTable();
+        if (kind === "col") {
+          next.widths = columnSizes;
+        } else {
+          const nextHeights = [...(next.heights ?? [])];
+          while (nextHeights.length < this.table.rows.length + 1) nextHeights.push(0);
+          nextHeights[row + 1] = size;
+          next.heights = nextHeights;
+        }
+        this.ctx.commitTable(this.pos, next);
+        this.ctx.remeasure();
+      };
+      document.body.classList.add("swift-table-resizing");
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    };
+
     const makeCell = (tag: "th" | "td", row: number, col: number) => {
       const cell = el(tag);
+      cell.dataset.tableRow = String(row);
+      cell.dataset.tableCol = String(col);
       renderCell(cell, row, col);
       const align = this.table.align[col];
       if (align && align !== "default") cell.style.textAlign = align;
@@ -566,20 +736,46 @@ export class TableWidget extends WidgetType {
           if (e.button !== 0 || e.target instanceof HTMLInputElement) return;
           e.preventDefault();
           e.stopPropagation();
-          openEditor(cell, row, col);
+          startCellSelect(cell, row, col, e);
         });
+        const colHandle = el("div", "swift-table-resize swift-table-resize-col");
+        colHandle.addEventListener("mousedown", (e) => beginResize(e, "col", row, col));
+        cell.appendChild(colHandle);
+        const rowHandle = el("div", "swift-table-resize swift-table-resize-row");
+        rowHandle.addEventListener("mousedown", (e) => beginResize(e, "row", row, col));
+        cell.appendChild(rowHandle);
       }
       return cell;
     };
 
+    if (widths.some((w) => w > 0)) {
+      const colgroup = document.createElement("colgroup");
+      for (let col = 0; col < width; col++) {
+        const column = document.createElement("col");
+        const w = widths[col] ?? 0;
+        if (w > 0) column.style.width = `${w}px`;
+        colgroup.appendChild(column);
+      }
+      tableEl.appendChild(colgroup);
+      // A fixed layout keeps a set width instead of stretching every
+      // column to its content. When every column has a width the table
+      // is as wide as their sum, so the numbers mean what they say.
+      tableEl.style.tableLayout = "fixed";
+      if (Array.from({ length: width }, (_, col) => widths[col] ?? 0).every((w) => w > 0)) {
+        tableEl.style.width = `${Array.from({ length: width }, (_, col) => widths[col] ?? 0).reduce((a, b) => a + b, 0)}px`;
+      }
+    }
     const thead = el("thead");
     const headRow = el("tr");
+    if ((heights[0] ?? 0) > 0) headRow.style.height = `${heights[0]}px`;
     for (let col = 0; col < width; col++) headRow.appendChild(makeCell("th", -1, col));
     thead.appendChild(headRow);
     tableEl.appendChild(thead);
     const tbody = el("tbody");
     this.table.rows.forEach((_, row) => {
       const tr = el("tr");
+      const h = heights[row + 1] ?? 0;
+      if (h > 0) tr.style.height = `${h}px`;
       for (let col = 0; col < width; col++) tr.appendChild(makeCell("td", row, col));
       tbody.appendChild(tr);
     });
@@ -588,15 +784,6 @@ export class TableWidget extends WidgetType {
     wrap.appendChild(tableEl);
     wrap.addEventListener("mousedown", (e) => e.stopPropagation());
     if (this.editable) {
-      // Clone before a structural change: the rendered widget compares its
-      // table by value, and mutating this one would make the replacement
-      // look equal and reuse the old columns.
-      const copyTable = (): TableBlock => ({
-        ...this.table,
-        header: [...this.table.header],
-        align: [...this.table.align],
-        rows: this.table.rows.map((row) => [...row]),
-      });
       const addRow = el("button", "swift-table-plus swift-table-plus-row", "+");
       addRow.type = "button";
       addRow.title = "插入行";
@@ -612,6 +799,7 @@ export class TableWidget extends WidgetType {
         for (const row of this.table.rows) rowWidth = Math.max(rowWidth, row.length);
         const next = copyTable();
         next.rows.push(Array.from({ length: rowWidth }, () => ""));
+        next.heights?.push(0);
         this.ctx.commitTable(this.pos, next);
         this.ctx.remeasure();
       });
@@ -632,12 +820,24 @@ export class TableWidget extends WidgetType {
         next.header.push("");
         next.align.push("default");
         for (const row of next.rows) row.push("");
+        next.widths?.push(0);
         this.ctx.commitTable(this.pos, next);
         this.ctx.remeasure();
       });
       wrap.appendChild(addColumn);
     }
     if (this.editable) {
+      const clearOutside = (event: MouseEvent) => {
+        if (selection === null) return;
+        const target = event.target as Node | null;
+        if (target && wrap.contains(target)) return;
+        clearSelection();
+      };
+      document.addEventListener("mousedown", clearOutside, true);
+      tableSelectionHooks.set(wrap, () => {
+        document.removeEventListener("mousedown", clearOutside, true);
+        clearSelection();
+      });
       watchTableCommit(wrap, commit);
       wrap.addEventListener("focusout", (e) => {
         const next = e.relatedTarget as Node | null;
@@ -653,6 +853,8 @@ export class TableWidget extends WidgetType {
 
   destroy(dom: HTMLElement): void {
     tableCommitHooks.delete(dom);
+    tableSelectionHooks.get(dom)?.();
+    tableSelectionHooks.delete(dom);
   }
 
   ignoreEvent(): boolean {

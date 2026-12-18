@@ -49,7 +49,10 @@ import {
   outlineHeadings,
   outlineIndexAt,
   parseFences,
+  parseTables,
+  tableMarkdown,
   tableOnly,
+  type TableBlock,
 } from "./markdown";
 import { assetUrl, clipboardFiles, isImageFile } from "./runtime";
 import {
@@ -445,6 +448,24 @@ function alphaListEnter(view: EditorView): boolean {
   return true;
 }
 
+/** tabAtCaret inserts the tab width of spaces at the caret, so the text
+ * after it moves over as in a text field. In a list item Tab still
+ * indents the item (nesting it), and with a selection the default
+ * command indents whole lines. */
+function tabAtCaret(view: EditorView): boolean {
+  if (isReadOnly()) return false;
+  const state = view.state;
+  const sel = state.selection.main;
+  if (!sel.empty) return false;
+  const line = state.doc.lineAt(sel.head);
+  if (!inFencedCode()) {
+    const info = readBlockLine(line.text);
+    if (info.kind === "bullet" || info.kind === "ordered" || info.kind === "task") return false;
+  }
+  view.dispatch(state.replaceSelection(" ".repeat(settings.tabSize)));
+  return true;
+}
+
 /** listEnterAtStart adds a new item of the same kind above a list item
  * when Enter comes at its start, as Obsidian does. CodeMirror's own
  * command leaves a blank line there instead, which is not a list item. */
@@ -525,6 +546,7 @@ function makeEditorState(doc: string): EditorState {
         { key: "Enter", run: fenceEnter },
         { key: "Enter", run: alphaListEnter },
         { key: "Enter", run: listEnterAtStart },
+        { key: "Tab", run: tabAtCaret },
         { key: "Mod-a", run: selectCodeBlock },
         {
           key: "Shift-Mod-v",
@@ -2018,6 +2040,202 @@ function imageMenuEntries(pos: number, src: string, ref: string): ContextMenuEnt
   ];
 }
 
+/** tableCellMenuEntries is the menu of a table cell: set the column's
+ * width, the row's height, or all columns / all rows at once. */
+function tableCellMenuEntries(cell: HTMLElement): ContextMenuEntry[] {
+  const wrap = cell.closest<HTMLElement>(".swift-table-wrap");
+  const lineIndex = Number(wrap?.dataset.tableLine ?? -1);
+  if (!Number.isFinite(lineIndex) || lineIndex < 0) return [];
+  const doc = view.state.doc;
+  const lines: string[] = [];
+  for (let i = 1; i <= doc.lines; i++) lines.push(doc.line(i).text);
+  const table = parseTables(lines, parseFences(lines)).find((t) => t.fromLine === lineIndex);
+  if (!table) return [];
+  const row = Number(cell.dataset.tableRow ?? -1);
+  const col = Number(cell.dataset.tableCol ?? 0);
+  const entries: ContextMenuEntry[] = [
+    { label: "列宽…", run: () => editTableSize(table, "width", col) },
+    { label: "行高…", run: () => editTableSize(table, "height", row + 1) },
+    SEPARATOR,
+    { label: "所有列宽…", run: () => editTableSize(table, "width", "all") },
+    { label: "所有行高…", run: () => editTableSize(table, "height", "all") },
+  ];
+  const sized = (table.widths ?? []).some((v) => v > 0) || (table.heights ?? []).some((v) => v > 0);
+  if (sized) {
+    entries.push(SEPARATOR, {
+      label: "恢复默认尺寸",
+      run: () => commitTableBlock({ ...table, widths: [], heights: [] }),
+    });
+  }
+  let columns = Math.max(table.header.length, table.align.length);
+  for (const r of table.rows) columns = Math.max(columns, r.length);
+  entries.push(SEPARATOR);
+  // The header row is the table's, not a row of its own: it stays.
+  if (row >= 0) entries.push({ label: "删除这一行", run: () => deleteTableRow(table, row) });
+  if (columns > 1) entries.push({ label: "删除这一列", run: () => deleteTableColumn(table, col) });
+  return entries;
+}
+
+/** deleteTableRow drops a body row and its height; undo brings it back. */
+function deleteTableRow(table: TableBlock, row: number): void {
+  if (row < 0 || row >= table.rows.length) return;
+  const heights = [...(table.heights ?? [])];
+  heights.splice(row + 1, 1);
+  commitTableBlock({ ...table, rows: table.rows.filter((_, i) => i !== row), heights });
+}
+
+/** deleteTableColumn drops a column from every row, its width and its
+ * alignment. The last column stays: a table needs one. */
+function deleteTableColumn(table: TableBlock, col: number): void {
+  let columns = Math.max(table.header.length, table.align.length);
+  for (const r of table.rows) columns = Math.max(columns, r.length);
+  if (columns <= 1 || col < 0 || col >= columns) return;
+  const widths = [...(table.widths ?? [])];
+  widths.splice(col, 1);
+  commitTableBlock({
+    ...table,
+    header: table.header.filter((_, i) => i !== col),
+    align: table.align.filter((_, i) => i !== col),
+    rows: table.rows.map((r) => r.filter((_, i) => i !== col)),
+    widths,
+  });
+}
+
+/** editTableSize asks for a pixel size and writes it to one column or
+ * row, or to every column or row at once. */
+function editTableSize(table: TableBlock, kind: "width" | "height", index: number | "all"): void {
+  const values = (kind === "width" ? table.widths : table.heights) ?? [];
+  const current =
+    index === "all"
+      ? values.length > 0 && values.every((v) => v === values[0])
+        ? values[0]
+        : 0
+      : (values[index] ?? 0);
+  const label = kind === "width" ? "列宽" : "行高";
+  askSize(index === "all" ? `所有${label}` : label, current, (value) => {
+    setTableSize(table, kind, index, value);
+  });
+}
+
+/** setTableSize writes the sizes into the table's Markdown: an HTML
+ * comment right under the last row, which other tools read as nothing. */
+function setTableSize(
+  table: TableBlock,
+  kind: "width" | "height",
+  index: number | "all",
+  value: number,
+): void {
+  const widths = [...(table.widths ?? [])];
+  const heights = [...(table.heights ?? [])];
+  if (kind === "width") {
+    let count = Math.max(table.header.length, table.align.length);
+    for (const r of table.rows) count = Math.max(count, r.length);
+    while (widths.length < count) widths.push(0);
+    if (index === "all") widths.fill(value);
+    else widths[index] = value;
+  } else {
+    const count = table.rows.length + 1;
+    while (heights.length < count) heights.push(0);
+    if (index === "all") heights.fill(value);
+    else heights[index] = value;
+  }
+  commitTableBlock({ ...table, widths, heights });
+}
+
+/** commitTableBlock rewrites the lines of a table from its block. */
+function commitTableBlock(table: TableBlock): void {
+  if (isReadOnly()) return;
+  const doc = view.state.doc;
+  const first = doc.line(table.fromLine + 1);
+  const last = doc.line(table.toLine + 1);
+  const indent = /^[ \t]*/.exec(first.text)?.[0] ?? "";
+  const text = tableMarkdown(table, indent);
+  if (doc.sliceString(first.from, last.to) === text) return;
+  view.dispatch({ changes: { from: first.from, to: last.to, insert: text } });
+}
+
+/** askSize asks for a pixel size in a small dialog of the page's own;
+ * 0 means automatic. The web view has no window.prompt. */
+function askSize(title: string, value: number, done: (value: number) => void): void {
+  document.querySelector(".swift-size-dialog")?.remove();
+  const dialog = document.createElement("div");
+  dialog.className = "swift-size-dialog";
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-label", title);
+
+  const heading = document.createElement("div");
+  heading.className = "swift-size-dialog-title";
+  heading.textContent = title;
+  dialog.appendChild(heading);
+
+  const input = document.createElement("input");
+  input.className = "swift-size-dialog-input";
+  input.type = "text";
+  input.inputMode = "numeric";
+  input.value = String(value);
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", title);
+  dialog.appendChild(input);
+
+  const hint = document.createElement("div");
+  hint.className = "swift-size-dialog-hint";
+  hint.textContent = "像素；0 表示自动";
+  dialog.appendChild(hint);
+
+  const actions = document.createElement("div");
+  actions.className = "swift-size-dialog-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = "取消";
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.className = "mod-cta";
+  confirm.textContent = "确定";
+  actions.append(cancel, confirm);
+  dialog.appendChild(actions);
+
+  const close = () => {
+    document.removeEventListener("mousedown", onDown, true);
+    dialog.remove();
+    view.focus();
+  };
+  const submit = () => {
+    const text = input.value.trim();
+    const n = Number(text);
+    if (!/^\d+$/.test(text) || n > 2000) {
+      input.classList.add("is-invalid");
+      input.focus();
+      return;
+    }
+    close();
+    done(n);
+  };
+  function onDown(event: MouseEvent) {
+    if (!dialog.contains(event.target as Node)) close();
+  }
+  cancel.addEventListener("click", close);
+  confirm.addEventListener("click", submit);
+  input.addEventListener("input", () => input.classList.remove("is-invalid"));
+  input.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  });
+  dialog.addEventListener("mousedown", (event) => event.stopPropagation());
+  dialog.addEventListener("contextmenu", (event) => event.preventDefault());
+
+  document.addEventListener("mousedown", onDown, true);
+  document.body.appendChild(dialog);
+  input.focus();
+  input.select();
+}
+
 /** setImageWidth rewrites the image reference on the line at pos so it
  * draws at width, or at its own size when width is empty. */
 function setImageWidth(pos: number, width: string) {
@@ -2099,6 +2317,10 @@ function editorMenuEntries(target: HTMLElement, pos: number): ContextMenuEntry[]
     },
   });
   if (!readOnly) entries.push(...orderedListMenuEntries(pos));
+  if (!readOnly) {
+    const cell = target.closest<HTMLElement>(".swift-table [data-table-col]");
+    if (cell) entries.push(...tableCellMenuEntries(cell));
+  }
   return entries;
 }
 

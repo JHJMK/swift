@@ -216,6 +216,38 @@ export interface TableBlock {
   header: string[];
   align: Array<"left" | "center" | "right" | "default">;
   rows: string[][];
+  /** Column widths in pixels; 0 or missing means automatic. */
+  widths?: number[];
+  /** Row heights in pixels, the header first; 0 or missing means automatic. */
+  heights?: number[];
+}
+
+/** The line a sized table carries right after its last row, so the sizes
+ * stay with the document and every other Markdown tool ignores it. */
+const TABLE_SIZE_RE = /^\s*<!--\s*swift-table:\s*(.*?)\s*-->\s*$/;
+
+/** parseTableSizes reads the `cols=…; rows=…` comment of a sized table,
+ * or null when the line is not one. */
+function parseTableSizes(line: string): { widths: number[]; heights: number[] } | null {
+  const m = TABLE_SIZE_RE.exec(line);
+  if (!m) return null;
+  let widths: number[] = [];
+  let heights: number[] = [];
+  for (const part of m[1].split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim().toLowerCase();
+    const values = part
+      .slice(eq + 1)
+      .split(",")
+      .map((v) => {
+        const n = Number.parseInt(v.trim(), 10);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+      });
+    if (key === "cols") widths = values;
+    else if (key === "rows") heights = values;
+  }
+  return { widths, heights };
 }
 
 /** isTableDelim reports a table's delimiter row without a regex that
@@ -285,7 +317,19 @@ export function parseTables(lines: string[], fences: Fence[]): TableBlock[] {
       rows.push(splitRow(lines[j]));
       j++;
     }
-    out.push({ fromLine: i, toLine: j - 1, header, align, rows });
+    const block: TableBlock = { fromLine: i, toLine: j - 1, header, align, rows };
+    const sizes = j < lines.length ? parseTableSizes(lines[j]) : null;
+    if (sizes) {
+      let width = Math.max(header.length, align.length);
+      for (const row of rows) width = Math.max(width, row.length);
+      block.widths = Array.from({ length: width }, (_, c) => sizes.widths[c] ?? 0);
+      block.heights = Array.from({ length: rows.length + 1 }, (_, r) => sizes.heights[r] ?? 0);
+      // The size line belongs to the block: the table widget hides it
+      // along with the pipe source, and edits rewrite it in place.
+      block.toLine = j;
+      j++;
+    }
+    out.push(block);
     i = j - 1;
   }
   return out;
@@ -310,6 +354,13 @@ export function tableMarkdown(table: TableBlock, indent = ""): string {
   for (const row of table.rows) {
     const cells = Array.from({ length: width }, (_, i) => cell(row[i] ?? ""));
     lines.push(`${indent}| ${cells.join(" | ")} |`);
+  }
+  const widths = Array.from({ length: width }, (_, i) => Math.max(0, Math.round(table.widths?.[i] ?? 0)));
+  const heights = Array.from({ length: table.rows.length + 1 }, (_, i) =>
+    Math.max(0, Math.round(table.heights?.[i] ?? 0)),
+  );
+  if (widths.some((v) => v > 0) || heights.some((v) => v > 0)) {
+    lines.push(`${indent}<!-- swift-table: cols=${widths.join(",")}; rows=${heights.join(",")} -->`);
   }
   return lines.join("\n");
 }
