@@ -413,11 +413,11 @@ button {
 }
 
 .cm-line.swift-codeblock-first {
-  padding-top: 4px;
+  padding-top: 0;
 }
 
 .cm-line.swift-codeblock-last {
-  padding-bottom: 4px;
+  padding-bottom: 0;
 }
 
 .cm-line.swift-fence-line {
@@ -426,7 +426,7 @@ button {
 }
 
 .cm-line.swift-fence-active {
-  padding-top: 10px;
+  padding-top: 5px;
 }
 
 .cm-placeholder {
@@ -827,7 +827,7 @@ button {
   color: var(--text-faint);
   font-family: var(--font-monospace);
   font-size: var(--code-size);
-  line-height: var(--line-height-normal);
+  line-height: 1.2;
 }
 
 .cm-line.swift-fence-active {
@@ -835,14 +835,17 @@ button {
 }
 
 .cm-line.swift-fence-spacer {
-  height: 10px;
-  min-height: 10px;
-  padding: 0 !important;
+  padding: 5px 0 0 0 !important;
   overflow: hidden;
   background: var(--code-background);
   color: transparent;
-  font-size: 0 !important;
-  line-height: 0 !important;
+  font-family: var(--font-monospace);
+  font-size: var(--code-size);
+  line-height: 1.2;
+}
+
+.cm-line.swift-fence-spacer * {
+  color: transparent !important;
 }
 
 .cm-line.swift-fence-top {
@@ -855,6 +858,17 @@ button {
 
 .swift-fence-info {
   color: var(--text-muted);
+}
+
+/* The opening fence has no room above its text: taking the padding off
+   it and its spacer keeps the gap to the first code line as small as the
+   closing fence's, while the text stays centred in its line. */
+.cm-line.swift-fence-line:has(+ .cm-line.swift-codeblock-first) {
+  padding-top: 0;
+}
+
+.cm-line.swift-fence-spacer.swift-fence-top {
+  padding-top: 0 !important;
 }
 
 .swift-codeblock-line {
