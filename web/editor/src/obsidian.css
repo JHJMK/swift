@@ -863,7 +863,7 @@ button {
 /* The opening fence has no room above its text: taking the padding off
    it and its spacer keeps the gap to the first code line as small as the
    closing fence's, while the text stays centred in its line. */
-.cm-line.swift-fence-line:has(+ .cm-line.swift-codeblock-first) {
+.cm-line.swift-fence-line.swift-fence-opening {
   padding-top: 0;
 }
 
@@ -962,69 +962,168 @@ button {
   overflow-x: auto;
 }
 
-.swift-table-plus {
+/* ONES-style gutters: a grey handle strip above the columns and to the
+   left of the rows, revealed while the table is hovered or focused. */
+.swift-table-gutter {
   position: absolute;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--interactive-accent);
-  color: var(--text-on-accent);
-  font-family: var(--font-interface);
-  font-size: 0;
-  line-height: 0;
-  color: transparent;
-  cursor: default;
+  z-index: 3;
   opacity: 0;
   transition: opacity 0.12s ease;
 }
 
-/* Draw the plus as two bars: the text glyph sits on its font baseline and
-   never looks quite centered in the circle. */
-.swift-table-plus::before,
-.swift-table-plus::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  border-radius: 1px;
-  background: var(--text-on-accent);
-  transform: translate(-50%, -50%);
-}
-
-.swift-table-plus::before {
-  width: 9px;
-  height: 1.5px;
-}
-
-.swift-table-plus::after {
-  width: 1.5px;
-  height: 9px;
-}
-
-.swift-table-editable:hover .swift-table-plus,
-.swift-table-editable:focus-within .swift-table-plus {
+.swift-table-editable:hover .swift-table-gutter,
+.swift-table-editable:focus-within .swift-table-gutter {
   opacity: 1;
 }
 
-.swift-table-plus-row {
-  left: 3px;
-  bottom: 5px;
+.swift-table-colgutter {
+  height: 6px;
 }
 
-.swift-table-plus-column {
-  right: 3px;
-  top: 5px;
+.swift-table-rowgutter {
+  width: 6px;
+}
+
+.swift-table-handle {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--background-modifier-border);
+  cursor: default;
+}
+
+.swift-table-handle:hover {
+  background: var(--background-modifier-border-hover);
+}
+
+.swift-table-colhandle {
+  top: 0;
+  height: 6px;
+}
+
+.swift-table-rowhandle {
+  left: 0;
+  width: 6px;
+}
+
+/* A six-dot grip drawn on the hovered handle, as ONES shows. */
+.swift-table-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 6px;
+  height: 6px;
+  opacity: 0;
+  background-image: radial-gradient(currentColor 1px, transparent 1px);
+  background-size: 3px 3px;
+  color: var(--text-muted);
+}
+
+.swift-table-handle:hover::before {
+  opacity: 1;
+}
+
+/* Round drag grips on the borders between columns / rows. */
+.swift-table-grip {
+  position: absolute;
+  z-index: 4;
+  width: 12px;
+  height: 12px;
+  background: transparent;
+}
+
+.swift-table-grip::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--background-modifier-border-hover);
+}
+
+.swift-table-colgrip {
+  top: -3px;
+  cursor: col-resize;
+}
+
+.swift-table-rowgrip {
+  left: -3px;
+  cursor: row-resize;
+}
+
+.swift-table-grip:hover::before {
+  background: var(--interactive-accent);
+}
+
+/* The ⌄ at a cell's right edge opens its menu. */
+.swift-table-chevron {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: default;
+  opacity: 0;
+}
+
+.swift-table-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.swift-table th:hover .swift-table-chevron,
+.swift-table td:hover .swift-table-chevron,
+.swift-table .is-editing .swift-table-chevron {
+  opacity: 1;
+}
+
+.swift-table-chevron:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* Table display options (表格设置). */
+.swift-table-no-hr thead th {
+  background: transparent;
+  color: var(--text-normal);
+  font-weight: 400;
+  border-bottom: 0;
+}
+
+.swift-table-hc th:first-child,
+.swift-table-hc td:first-child,
+.swift-table td.swift-table-colhead {
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.swift-table-no-st tbody tr:nth-child(even) td {
+  background: transparent;
+}
+
+.swift-table-hl,
+.swift-table-hl th,
+.swift-table-hl td {
+  border-color: transparent !important;
 }
 
 .swift-table {
   width: 100%;
-  overflow: hidden;
+  max-width: 100%;
   border: 1px solid var(--background-modifier-border);
   border-radius: 8px;
   border-collapse: separate;
@@ -1033,12 +1132,34 @@ button {
   line-height: 1.5;
 }
 
+/* The table no longer clips its overflow, so the row delete button beside
+   it shows; the corner cells draw the rounded corners instead. */
+.swift-table thead tr:first-child th:first-child {
+  border-top-left-radius: 7px;
+}
+
+.swift-table thead tr:first-child th:last-child {
+  border-top-right-radius: 7px;
+}
+
+.swift-table tbody tr:last-child td:first-child {
+  border-bottom-left-radius: 7px;
+}
+
+.swift-table tbody tr:last-child td:last-child {
+  border-bottom-right-radius: 7px;
+}
+
 .swift-table th,
 .swift-table td {
   padding: 9px 14px;
   border: 0;
   text-align: left;
   vertical-align: middle;
+  /* Long unbroken strings (paths, URLs) wrap inside the cell so a narrow
+     page shows the whole table instead of cutting it off. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* A rule between the columns, as in a spreadsheet; the outer frame is
@@ -1447,10 +1568,6 @@ body.swift-table-resizing {
   accent-color: var(--interactive-accent);
 }
 
-.cm-panel.cm-search .swift-search-options label:has(input:checked) {
-  color: var(--text-normal);
-}
-
 .cm-panel.cm-search .swift-search-all {
   margin-left: auto;
   height: 24px;
@@ -1470,7 +1587,7 @@ body.swift-table-resizing {
 
 .cm-panel.cm-search [name="replace"],
 .cm-panel.cm-search [name="replaceAll"],
-.cm-panel.cm-search label:has([name="word"]),
+.cm-panel.cm-search .swift-search-options > label:nth-child(3),
 .cm-panel.cm-search br {
   display: none !important;
 }
@@ -1782,6 +1899,84 @@ body.is-resizing-outline {
   height: 1px;
   margin: 4px 7px;
   background: rgba(0, 0, 0, 0.07);
+}
+
+.editor-menu-tick {
+  flex: none;
+  width: 14px;
+  color: var(--interactive-accent);
+  font-size: 12px;
+}
+
+.editor-menu-swatch {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-left: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+}
+
+.editor-menu-swatch.is-none {
+  background:
+    linear-gradient(to top right, transparent 46%, var(--background-modifier-border-hover) 46%, var(--background-modifier-border-hover) 54%, transparent 54%);
+}
+
+.editor-menu-arrow {
+  flex: none;
+  margin-left: 10px;
+  color: var(--text-faint);
+  font-size: 14px;
+}
+
+.editor-menu-item.is-open {
+  background: rgba(0, 0, 0, 0.055);
+}
+
+.editor-menu-palette {
+  padding: 8px;
+}
+
+.editor-menu-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 26px);
+  gap: 6px;
+}
+
+.editor-menu-color {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  cursor: default;
+}
+
+.editor-menu-color.is-none {
+  background:
+    linear-gradient(to top right, transparent 46%, var(--background-modifier-border-hover) 46%, var(--background-modifier-border-hover) 54%, transparent 54%);
+}
+
+.editor-menu-color.is-current {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+.editor-menu-palette-reset {
+  width: 100%;
+  height: 28px;
+  margin-top: 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: 12px;
+  cursor: default;
+}
+
+.editor-menu-palette-reset:hover {
+  background: var(--background-modifier-hover);
 }
 
 /* Notice ------------------------------------------------------------- */

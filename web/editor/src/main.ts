@@ -2132,7 +2132,23 @@ function tableCellMenuEntries(cell: HTMLElement): ContextMenuEntry[] {
   // The header row is the table's, not a row of its own: it stays.
   if (row >= 0) entries.push({ label: "删除这一行", run: () => deleteTableRow(table, row) });
   if (columns > 1) entries.push({ label: "删除这一列", run: () => deleteTableColumn(table, col) });
+  entries.push(
+    SEPARATOR,
+    { label: "复制为 Markdown", run: () => copyText(tableMarkdown(table)) },
+    { label: "删除表格", run: () => deleteTableBlock(table) },
+  );
   return entries;
+}
+
+/** deleteTableBlock removes the whole table and the blank line after it. */
+function deleteTableBlock(table: TableBlock): void {
+  const doc = view.state.doc;
+  const first = doc.line(table.fromLine + 1);
+  const last = doc.line(Math.min(table.toLine + 1, doc.lines));
+  let to = last.to;
+  if (doc.sliceString(to, to + 1) === "\n") to += 1;
+  if (doc.sliceString(to, to + 1) === "\n") to += 1;
+  view.dispatch({ changes: { from: first.from, to, insert: "" } });
 }
 
 /** deleteTableRow drops a body row and its height; undo brings it back. */
@@ -3430,4 +3446,3 @@ flowchart LR
     platform: "web",
   };
 }
-

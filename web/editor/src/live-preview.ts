@@ -220,6 +220,20 @@ function build(
       if (doc.sliceString(first.from, last.to) === text) return;
       view.dispatch({ changes: { from: first.from, to: last.to, insert: text } });
     },
+    deleteTable(pos, table) {
+      if (options.preview()) return;
+      const view = viewRef;
+      if (!view) return;
+      const doc = view.state.doc;
+      const first = doc.lineAt(pos);
+      const last = doc.line(Math.min(first.number + (table.toLine - table.fromLine), doc.lines));
+      let to = last.to;
+      // Take the line break (and a blank line after it) with the block,
+      // so the lines around do not end up with an extra gap.
+      if (doc.sliceString(to, to + 1) === "\n") to += 1;
+      if (doc.sliceString(to, to + 1) === "\n") to += 1;
+      view.dispatch({ changes: { from: first.from, to, insert: "" } });
+    },
   };
 
   const addLine = (line: number, cls: string, attributes?: Record<string, string>) => {
@@ -730,7 +744,7 @@ function build(
           addLine(n, role === "open" ? "swift-fence-spacer swift-fence-top" : "swift-fence-spacer swift-fence-bottom");
           continue;
         }
-        addLine(n, "swift-fence-line swift-fence-active");
+        addLine(n, role === "open" ? "swift-fence-line swift-fence-active swift-fence-opening" : "swift-fence-line swift-fence-active");
         const re = /^(\s{0,3}[`~]{3,})(.*)$/.exec(text);
         if (re) {
           style(line.from, line.from + re[1].length, "swift-formatting");
