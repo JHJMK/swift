@@ -50,6 +50,8 @@ type S3Store struct {
 	retryDelay func(attempt int) time.Duration
 }
 
+var _ FS = (*S3Store)(nil)
+
 // s3Attempts is how many times an upload is tried before it fails: a
 // CDN or a load balancer in front of the bucket may return a transient
 // 5xx while the object is stored or the next request succeeds.

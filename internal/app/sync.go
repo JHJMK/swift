@@ -187,22 +187,22 @@ func (a *app) startSync() {
 		a.scheduleSyncRetry()
 		return
 	}
-	store, err := settings.Store()
+	remoteFS, err := settings.FS()
 	if err != nil {
 		a.syncNote.set("同步未启动："+err.Error(), true)
 		a.scheduleSyncRetry()
 		return
 	}
-	if a.testSyncStore != nil {
+	if a.testSyncFS != nil {
 		// A test mirrors into a local folder instead of S3.
-		store = a.testSyncStore
+		remoteFS = a.testSyncFS
 	}
 	// Read the manifest only once the running engine has stopped writing
 	// it.
 	a.stopSync()
 	engine, err := remote.NewEngine(remote.Options{
 		Root:         a.vault.Root,
-		Store:        store,
+		FS:           remoteFS,
 		HeldPrefixes: a.heldPrefixes,
 	})
 	if err != nil {
@@ -366,7 +366,7 @@ func (a *app) testSync() {
 		a.syncNote.set(err.Error(), true)
 		return
 	}
-	store, err := settings.Store()
+	fs, err := settings.FS()
 	if err != nil {
 		a.syncNote.set(err.Error(), true)
 		return
@@ -375,7 +375,7 @@ func (a *app) testSync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := store.Ping(ctx); err != nil {
+		if err := fs.Ping(ctx); err != nil {
 			a.syncNote.set("连接失败："+err.Error(), true)
 		} else {
 			a.syncNote.set("连接成功。", false)

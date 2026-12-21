@@ -38,7 +38,7 @@ func applyTestSync(t *testing.T, a *app) (string, *remote.Engine) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.testSyncStore = store
+	a.testSyncFS = store
 	a.cfg.Sync = testSyncSettings()
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func remoteMissing(t *testing.T, root, rel string) {
 // mirror with the saved settings.
 func TestSettingsRemoteSyncSection(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.testSyncStore = mustTestStore(t)
+	a.testSyncFS = mustTestStore(t)
 	a.cfg.Sync = testSyncSettings()
 	tt := ui.NewTester(a.view, 1180, 760)
 	if err := tt.Click("设置"); err != nil {
@@ -104,7 +104,7 @@ func TestSettingsRemoteSyncSection(t *testing.T) {
 // The saved settings come back with the app.
 func TestSyncSettingsPersist(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.testSyncStore = mustTestStore(t)
+	a.testSyncFS = mustTestStore(t)
 	settings := testSyncSettings()
 	settings.IntervalSeconds = 30
 	settings.Manual = true
@@ -126,13 +126,13 @@ func TestSyncSettingsPersist(t *testing.T) {
 }
 
 // mustTestStore mirrors into a temporary folder.
-func mustTestStore(t *testing.T) remote.Store {
+func mustTestStore(t *testing.T) remote.FS {
 	t.Helper()
 	return mustTestStoreAt(t, t.TempDir())
 }
 
 // mustTestStoreAt mirrors into root.
-func mustTestStoreAt(t *testing.T, root string) remote.Store {
+func mustTestStoreAt(t *testing.T, root string) remote.FS {
 	t.Helper()
 	store, err := remotetest.New(root)
 	if err != nil {
@@ -401,7 +401,7 @@ func TestSettingsRemoteSyncS3Fields(t *testing.T) {
 func TestManualSyncOnlyWhenAsked(t *testing.T) {
 	a, _, rel := newTestApp(t)
 	mirror := t.TempDir()
-	a.testSyncStore = mustTestStoreAt(t, mirror)
+	a.testSyncFS = mustTestStoreAt(t, mirror)
 	settings := testSyncSettings()
 	settings.Manual = true
 	a.cfg.Sync = settings
@@ -474,7 +474,7 @@ func TestManualSyncFailurePopup(t *testing.T) {
 func TestManualSyncSettingsAndQuit(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	mirror := t.TempDir()
-	a.testSyncStore = mustTestStoreAt(t, mirror)
+	a.testSyncFS = mustTestStoreAt(t, mirror)
 	settings := testSyncSettings()
 	settings.Manual = true
 	a.cfg.Sync = settings
@@ -548,7 +548,7 @@ func TestSettingsScrollsWithoutScrollbar(t *testing.T) {
 // changed settings wait for the running sync and then restart.
 func TestSyncSettingsDoNotInterruptRunningSync(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.testSyncStore = mustTestStore(t)
+	a.testSyncFS = mustTestStore(t)
 	settings := testSyncSettings()
 	settings.Manual = true
 	a.cfg.Sync = settings
@@ -611,10 +611,13 @@ func TestSettingsRemoteSyncServerFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"类型", "自建服务", "开发中", "服务地址", "访问令牌"} {
+	for _, want := range []string{"类型", "自建服务", "服务地址", "访问令牌"} {
 		if !tt.HasText(want) {
 			t.Fatalf("server settings lack %q: %q", want, tt.Texts())
 		}
+	}
+	if tt.HasText("开发中") {
+		t.Fatalf("server settings still show a work-in-progress label: %q", tt.Texts())
 	}
 	if tt.HasText("服务端需实现") {
 		t.Fatalf("server settings still show the interface note: %q", tt.Texts())
@@ -631,7 +634,7 @@ func TestSettingsRemoteSyncServerFields(t *testing.T) {
 // The server's address and token come back with the app.
 func TestSyncSettingsPersistServer(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.testSyncStore = mustTestStore(t)
+	a.testSyncFS = mustTestStore(t)
 	settings := remote.Settings{
 		Enabled:         true,
 		Provider:        remote.ProviderHTTP,

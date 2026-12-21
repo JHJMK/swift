@@ -2,7 +2,7 @@
 
 [返回教程目录](README.md) · [返回项目主页](../README.md)
 
-除了 S3，Swift 还可以把文档目录单向镜像到一台自己的服务器。这个页面是服务端需要实现的全部接口；客户端部分 Swift 已经内置。
+除了 S3，Swift 还可以把文档目录单向镜像到一台自己的服务器。这个页面是服务端需要实现的全部接口；客户端部分 Swift 已经内置，配套的 go-zero 服务端 `swift-server` 已实现本协议并提供一键安装脚本。
 
 > 协议版本：`/v1`。服务端只需要实现下面四个请求，不需要分片、列表、签名或 WebSocket。
 
@@ -151,7 +151,20 @@ curl -i -X DELETE "$BASE/v1/probe/probe-test" \
 3. 点「测试连接」；
 4. 点「立即同步」或「完成」。
 
-## 8. 与 S3 的区别
+## 8. 用 swift-server 快速部署
+
+配套的 `swift-server` 用 go-zero 实现了本页的全部接口，主要面向 Linux。它在安装时要求指定一个存储目录，提供交互式的一键安装脚本，并自动配置 systemd 或 OpenRC 后台服务：
+
+```sh
+cd swift-server
+sudo ./install.sh
+```
+
+安装向导会询问存储目录（默认 `/var/lib/swift-sync`）、监听地址（默认 `127.0.0.1:8080`）和访问令牌（留空会自动生成随机令牌），完成后输出服务地址、令牌和 Swift 设置步骤。
+
+配置在 `/etc/swift-sync/config.yaml`，同步的文件保存在 `<存储目录>/files/`，可选的历史版本在 `<存储目录>/history/`。如果要从其他设备访问，请按 `swift-server` 的 README 用 HTTPS 反向代理转发，并在 Swift 里填写反向代理后的地址和同一个访问令牌。
+
+## 9. 与 S3 的区别
 
 | | S3 | 自建服务 |
 | --- | --- | --- |

@@ -47,6 +47,8 @@ type ServerStore struct {
 	retryWait func(attempt int) time.Duration
 }
 
+var _ FS = (*ServerStore)(nil)
+
 // NewServerStore opens the server s names.
 func NewServerStore(settings Settings) (*ServerStore, error) {
 	settings = settings.Normalized()

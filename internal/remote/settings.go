@@ -1,5 +1,6 @@
 // Package remote mirrors a vault to an S3 bucket, or to a server of the
-// app's own speaking a small HTTP API.
+// app's own speaking a small HTTP API. Both backends implement FS, the
+// remote file system layer the engine writes through.
 //
 // The mirror is one-way, from the vault to the remote. The engine keeps a
 // manifest of what it has sent (size, modification time and content hash
@@ -174,8 +175,8 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// Store builds the store s describes.
-func (s Settings) Store() (Store, error) {
+// FS builds the file system s describes.
+func (s Settings) FS() (FS, error) {
 	s = s.Normalized()
 	if err := s.Validate(); err != nil {
 		return nil, err

@@ -114,11 +114,11 @@ func TestSettingsServerTarget(t *testing.T) {
 	}
 }
 
-// Store builds the store of the chosen provider.
-func TestSettingsStoreProvider(t *testing.T) {
+// FS builds the file system of the chosen provider.
+func TestSettingsFSProvider(t *testing.T) {
 	server, err := Settings{
 		Enabled: true, Provider: ProviderHTTP, ServerURL: "https://notes.example.com",
-	}.Store()
+	}.FS()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestSettingsStoreProvider(t *testing.T) {
 	}
 	s3, err := Settings{
 		Enabled: true, Provider: ProviderS3, Bucket: "notes", AccessKey: "a", SecretKey: "s",
-	}.Store()
+	}.FS()
 	if err != nil {
 		t.Fatal(err)
 	}

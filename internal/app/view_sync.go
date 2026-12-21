@@ -8,9 +8,8 @@ import (
 	"swift/internal/remote"
 )
 
-// syncHTTPLabel is how the app's own server is named while it is still
-// being built.
-const syncHTTPLabel = "自建服务（开发中…）"
+// syncHTTPLabel is how the app's own server is named in the settings.
+const syncHTTPLabel = "自建服务"
 
 // syncSettingsSection is the remote sync part of the settings window.
 func (a *app) syncSettingsSection(c *ui.Context) {

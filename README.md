@@ -171,7 +171,7 @@ Windows 和 Linux 上把 `⌘` 换成 `Ctrl`。完整列表见[快捷键与技�
 - **文档编辑器**：TypeScript + CodeMirror 6 + Vite，构建后嵌入 Go 二进制。
 - **图表**：Mermaid（Web 编辑器内置）。
 - **导入/导出**：Lakebook 归档解析、Markdown、DOCX、PDF。
-- **远端**：自行实现的 S3 Signature V4，以及自建服务的 HTTP 客户端。
+- **远端**：`remote.FS` 抽象层（自行实现 S3 Signature V4 的 S3 后端，以及自建服务的 HTTP 客户端），同步引擎只依赖这个接口。
 
 ### 项目结构
 
@@ -180,7 +180,7 @@ main.go
 internal/
 ├── app/          # MyGo 窗口、菜单、视图、编辑器桥接、导入导出、同步
 ├── vault/        # 文档目录：树、读写、资源、回收站、搜索、外部知识库
-├── remote/       # S3 / 自建服务单向镜像
+├── remote/       # FS 层（S3 / 自建服务）与单向镜像引擎
 ├── lakebook/     # Lakebook 归档解析与 HTML→Markdown
 └── markdown/     # 图片/链接引用重写
 web/editor/       # CodeMirror 编辑器源码（构建到 internal/app/webassets）

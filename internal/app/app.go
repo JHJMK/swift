@@ -237,9 +237,9 @@ type app struct {
 	// syncJob mirrors the vault to the remote while it runs, and
 	// syncNote is the message the sync settings show.
 	syncJob *syncJob
-	// testSyncStore, when set by tests, is the store the mirror writes to
-	// instead of the S3 one the settings name.
-	testSyncStore       remote.Store
+	// testSyncFS, when set by tests, is the file system the mirror writes
+	// to instead of the S3 one the settings name.
+	testSyncFS          remote.FS
 	syncNote            syncNote
 	syncResult          *syncResultState
 	showSyncSecret      bool

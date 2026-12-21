@@ -7,9 +7,12 @@ import (
 	"time"
 )
 
-// Store is where a vault is mirrored. Paths are slash-separated paths
+// FS is the remote file system the mirror writes to. S3Store (S3 and
+// S3-compatible object storage) and ServerStore (a swift-server over
+// HTTP) both implement it, so the sync engine never needs to know which
+// kind of remote it is talking to. Paths are slash-separated paths
 // relative to the vault root, the same keys the vault itself uses.
-type Store interface {
+type FS interface {
 	// PutFile uploads the file at path as rel.
 	PutFile(ctx context.Context, rel, path string) error
 	// Delete removes rel from the remote. Deleting a file that is not
