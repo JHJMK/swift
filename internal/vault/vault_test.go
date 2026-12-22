@@ -3,6 +3,7 @@ package vault
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -290,5 +291,21 @@ func TestVaultMoveToSamePlace(t *testing.T) {
 	want := []string{"第一.md", "第二.md", "第三.md"}
 	if len(names) != len(want) || names[0] != want[0] || names[1] != want[1] || names[2] != want[2] {
 		t.Fatalf("children order = %v, want %v", names, want)
+	}
+}
+
+func TestSanitizeNameAllowsCharactersTheSystemAccepts(t *testing.T) {
+	want := `a:b*c?d"e<f>g|h\i`
+	if runtime.GOOS == "windows" {
+		want = "a-b-c-d-e-f-g-h-i"
+	}
+	if got := SanitizeName(`a:b*c?d"e<f>g|h\i`); got != want {
+		t.Fatalf("SanitizeName = %q, want %q", got, want)
+	}
+	if got := SanitizeName("a/b"); got != "a-b" {
+		t.Fatalf("slash must still be replaced, got %q", got)
+	}
+	if got := SanitizeName(" . "); got != "未命名" {
+		t.Fatalf("empty after trimming = %q", got)
 	}
 }

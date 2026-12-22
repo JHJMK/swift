@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -1523,7 +1524,15 @@ func cleanRel(rel string) (string, bool) {
 	return c, true
 }
 
-var invalidNameChars = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`)
+// invalidNameChars reports the characters a filename cannot hold on the
+// system running Swift. Windows reserves more than macOS and Linux, where
+// only the path separator and control characters are refused.
+var invalidNameChars = func() *regexp.Regexp {
+	if runtime.GOOS == "windows" {
+		return regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`)
+	}
+	return regexp.MustCompile(`[/\x00-\x1f]`)
+}()
 
 func sanitizeName(s string) string {
 	s = strings.TrimSpace(s)

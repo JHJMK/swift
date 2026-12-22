@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -109,9 +110,13 @@ func TestShareLink(t *testing.T) {
 func TestSharePDFName(t *testing.T) {
 	cases := []struct{ title, want string }{
 		{"项目计划", "项目计划.pdf"},
-		{"a/b:c*?", "a-b-c--.pdf"},
 		{"  ", "未命名.pdf"},
 		{"...", "未命名.pdf"},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, struct{ title, want string }{"a/b:c*?", "a-b-c--.pdf"})
+	} else {
+		cases = append(cases, struct{ title, want string }{"a/b:c*?", "a-b:c*?.pdf"})
 	}
 	for _, c := range cases {
 		if got := sharePDFName(c.title); got != c.want {
