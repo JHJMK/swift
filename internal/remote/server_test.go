@@ -69,9 +69,8 @@ func newTestServerStore(t *testing.T, url, token string) (*ServerStore, *fakeSer
 	fake := &fakeServer{}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	store, err := NewServerStore(Settings{
+	store, err := NewServerStore(ServerSettings{
 		Enabled:     true,
-		Provider:    ProviderHTTP,
 		ServerURL:   urlOrDefault(url, server.URL),
 		ServerToken: token,
 	})
@@ -194,8 +193,8 @@ func TestServerStoreErrorStatus(t *testing.T) {
 		io.WriteString(w, "token refused")
 	}))
 	defer server.Close()
-	store, err := NewServerStore(Settings{
-		Enabled: true, Provider: ProviderHTTP, ServerURL: server.URL,
+	store, err := NewServerStore(ServerSettings{
+		Enabled: true, ServerURL: server.URL,
 	})
 	if err != nil {
 		t.Fatal(err)

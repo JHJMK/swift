@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -234,9 +235,14 @@ type app struct {
 	lastTitle string
 	errMsg    string
 
-	// syncJob mirrors the vault to the remote while it runs, and
-	// syncNote is the message the sync settings show.
-	syncJob *syncJob
+	// syncJobs mirror the vault to its switched-on remotes while they
+	// run, one per remote, and syncNote is the message the sync settings
+	// show.
+	syncJobs []*syncJob
+	// syncManual is the 立即同步 answers collected so far, shared with the
+	// jobs' goroutines under syncManualMu.
+	syncManualMu sync.Mutex
+	syncManual   *syncManualBatch
 	// testSyncFS, when set by tests, is the file system the mirror writes
 	// to instead of the S3 one the settings name.
 	testSyncFS          remote.FS

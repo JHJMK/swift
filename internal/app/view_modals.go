@@ -207,17 +207,20 @@ func (a *app) settingsModal(c *ui.Context) {
 
 				// The sync status stays outside the scrolling part, where it
 				// is read without scrolling to the bottom of the form.
-				if a.settingsSection == settingsSync && a.cfg.Sync.Enabled {
+				if a.settingsSection == settingsSync && a.cfg.Sync.AnyEnabled() {
 					a.syncStatus(c)
 				}
 
 				msg, isErr := a.syncNote.get()
-				if !isErr && a.syncJob != nil {
-					if st := a.syncJob.engine.Status(); st.LastErr != "" {
-						msg, isErr = "同步失败："+st.LastErr, true
+				if !isErr {
+					for _, job := range a.syncJobs {
+						if st := job.engine.Status(); st.LastErr != "" {
+							msg, isErr = "同步失败："+st.LastErr, true
+							break
+						}
 					}
 				}
-				if !a.cfg.Sync.Enabled {
+				if !a.cfg.Sync.AnyEnabled() {
 					msg = ""
 				}
 				if msg != "" {

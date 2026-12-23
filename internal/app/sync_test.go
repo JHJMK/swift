@@ -19,13 +19,14 @@ import (
 // writes into a local folder, so no network is needed.
 func testSyncSettings() remote.Settings {
 	return remote.Settings{
-		Enabled:         true,
-		Provider:        remote.ProviderS3,
-		Endpoint:        "https://s3.example.com",
-		Bucket:          "notes",
-		AccessKey:       "key",
-		SecretKey:       "secret",
-		IntervalSeconds: 300,
+		S3: remote.S3Settings{
+			Enabled:         true,
+			Endpoint:        "https://s3.example.com",
+			Bucket:          "notes",
+			AccessKey:       "key",
+			SecretKey:       "secret",
+			IntervalSeconds: 300,
+		},
 	}
 }
 
@@ -44,10 +45,10 @@ func applyTestSync(t *testing.T, a *app) (string, *remote.Engine) {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.stopSync)
-	job := a.syncJob
-	if job == nil {
+	if len(a.syncJobs) == 0 {
 		t.Fatal("sync job did not start")
 	}
+	job := a.syncJobs[0]
 	if _, err := job.engine.SyncNow(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func TestSettingsRemoteSyncSection(t *testing.T) {
 	if a.settingsOpen {
 		t.Fatal("settings stayed open")
 	}
-	if a.syncJob == nil {
+	if len(a.syncJobs) == 0 {
 		t.Fatal("sync did not start after 完成")
 	}
 }
@@ -106,21 +107,21 @@ func TestSyncSettingsPersist(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.testSyncFS = mustTestStore(t)
 	settings := testSyncSettings()
-	settings.IntervalSeconds = 30
-	settings.Manual = true
+	settings.S3.IntervalSeconds = 30
+	settings.S3.Manual = true
 	a.cfg.Sync = settings
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.stopSync)
 	loaded := loadConfig()
-	if !loaded.Sync.Enabled || loaded.Sync.Provider != remote.ProviderS3 {
+	if !loaded.Sync.S3.Enabled || loaded.Sync.Server.Enabled {
 		t.Fatalf("settings not saved: %+v", loaded.Sync)
 	}
-	if loaded.Sync.Bucket != "notes" || loaded.Sync.AccessKey != "key" {
+	if loaded.Sync.S3.Bucket != "notes" || loaded.Sync.S3.AccessKey != "key" {
 		t.Fatalf("settings changed: %+v", loaded.Sync)
 	}
-	if loaded.Sync.IntervalSeconds != 30 || !loaded.Sync.Manual {
+	if loaded.Sync.S3.IntervalSeconds != 30 || !loaded.Sync.S3.Manual {
 		t.Fatalf("settings changed: %+v", loaded.Sync)
 	}
 }
@@ -271,11 +272,11 @@ func TestSyncDeletesFileRemovedOutsideApp(t *testing.T) {
 func TestSyncSettingsRejectMissingBucket(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.cfg.Sync = testSyncSettings()
-	a.cfg.Sync.Bucket = ""
+	a.cfg.Sync.S3.Bucket = ""
 	if err := a.applySyncSettings(); err == nil {
 		t.Fatal("settings without a bucket were accepted")
 	}
-	if a.syncJob != nil {
+	if len(a.syncJobs) != 0 {
 		t.Fatal("a job started for bad settings")
 	}
 }
@@ -368,11 +369,12 @@ func TestSyncPurgedQueuesRemoteDeletion(t *testing.T) {
 func TestSettingsRemoteSyncS3Fields(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderS3,
-		Bucket:    "notes",
-		AccessKey: "key",
-		SecretKey: "secret",
+		S3: remote.S3Settings{
+			Enabled:   true,
+			Bucket:    "notes",
+			AccessKey: "key",
+			SecretKey: "secret",
+		},
 	}
 	tt := ui.NewTester(a.view, 1180, 760)
 	if err := tt.Click("设置"); err != nil {
@@ -382,7 +384,7 @@ func TestSettingsRemoteSyncS3Fields(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"类型", "服务地址", "区域", "存储桶", "前缀", "Access Key", "Secret Key", "路径式地址"} {
+	for _, want := range []string{"S3", "服务地址", "区域", "存储桶", "前缀", "Access Key", "Secret Key", "路径式地址"} {
 		if !tt.HasText(want) {
 			t.Fatalf("S3 settings lack %q: %q", want, tt.Texts())
 		}
@@ -403,16 +405,16 @@ func TestManualSyncOnlyWhenAsked(t *testing.T) {
 	mirror := t.TempDir()
 	a.testSyncFS = mustTestStoreAt(t, mirror)
 	settings := testSyncSettings()
-	settings.Manual = true
+	settings.S3.Manual = true
 	a.cfg.Sync = settings
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.stopSync)
-	job := a.syncJob
-	if job == nil || !job.manual {
-		t.Fatalf("manual job is %+v", job)
+	if len(a.syncJobs) == 0 || !a.syncJobs[0].manual {
+		t.Fatalf("manual job is %+v", a.syncJobs)
 	}
+	job := a.syncJobs[0]
 	if _, err := os.Stat(filepath.Join(mirror, filepath.FromSlash(rel))); !os.IsNotExist(err) {
 		t.Fatalf("manual mode synced on start: %v", err)
 	}
@@ -452,7 +454,7 @@ func TestManualSyncOnlyWhenAsked(t *testing.T) {
 // A manual sync that fails says why in the popup.
 func TestManualSyncFailurePopup(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.manualSyncDone(remote.Result{Uploaded: 1}, errors.New("网络断开"))
+	a.manualSyncDone(remote.ProviderS3, remote.Result{Uploaded: 1}, errors.New("网络断开"))
 	tt := ui.NewTester(a.view, 1180, 760)
 	tt.Frame()
 	for _, want := range []string{"远端同步失败", "上传 1 个文件", "网络断开"} {
@@ -476,7 +478,7 @@ func TestManualSyncSettingsAndQuit(t *testing.T) {
 	mirror := t.TempDir()
 	a.testSyncFS = mustTestStoreAt(t, mirror)
 	settings := testSyncSettings()
-	settings.Manual = true
+	settings.S3.Manual = true
 	a.cfg.Sync = settings
 	tt := ui.NewTester(a.view, 1180, 760)
 	if err := tt.Click("设置"); err != nil {
@@ -495,11 +497,11 @@ func TestManualSyncSettingsAndQuit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.stopSync)
-	if a.syncJob == nil || !a.syncJob.manual {
-		t.Fatalf("the job is %+v", a.syncJob)
+	if len(a.syncJobs) == 0 || !a.syncJobs[0].manual {
+		t.Fatalf("the job is %+v", a.syncJobs)
 	}
 	a.flushSync()
-	if a.syncJob != nil {
+	if len(a.syncJobs) != 0 {
 		t.Fatal("flushSync kept the manual job")
 	}
 	if _, err := os.Stat(filepath.Join(mirror, "我的知识库", "开始.md")); !os.IsNotExist(err) {
@@ -512,12 +514,13 @@ func TestManualSyncSettingsAndQuit(t *testing.T) {
 func TestSettingsScrollsWithoutScrollbar(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderS3,
-		Bucket:    "notes",
-		AccessKey: "key",
-		SecretKey: "secret",
-		Manual:    true,
+		S3: remote.S3Settings{
+			Enabled:   true,
+			Bucket:    "notes",
+			AccessKey: "key",
+			SecretKey: "secret",
+			Manual:    true,
+		},
 	}
 	tt := ui.NewTester(a.view, 1180, 520)
 	if err := tt.Click("设置"); err != nil {
@@ -550,23 +553,20 @@ func TestSyncSettingsDoNotInterruptRunningSync(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.testSyncFS = mustTestStore(t)
 	settings := testSyncSettings()
-	settings.Manual = true
+	settings.S3.Manual = true
 	a.cfg.Sync = settings
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.stopSync)
-	job := a.syncJob
-	if job == nil {
-		t.Fatal("sync job did not start")
-	}
+	job := a.syncJobs[0]
 	job.busy.Store(true)
 
 	// Unchanged settings: 完成 only closes the window.
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
-	if a.syncJob != job || a.syncRestartPending {
+	if len(a.syncJobs) != 1 || a.syncJobs[0] != job || a.syncRestartPending {
 		t.Fatal("unchanged settings restarted the running sync")
 	}
 	select {
@@ -576,20 +576,20 @@ func TestSyncSettingsDoNotInterruptRunningSync(t *testing.T) {
 	}
 
 	// Changed settings: save now, restart after the sync in flight.
-	a.cfg.Sync.IntervalSeconds = 30
+	a.cfg.Sync.S3.IntervalSeconds = 30
 	if err := a.applySyncSettings(); err != nil {
 		t.Fatal(err)
 	}
-	if a.syncJob != job || !a.syncRestartPending {
-		t.Fatalf("changed settings did not wait: job=%p want=%p pending=%v", a.syncJob, job, a.syncRestartPending)
+	if len(a.syncJobs) != 1 || a.syncJobs[0] != job || !a.syncRestartPending {
+		t.Fatalf("changed settings did not wait: jobs=%+v want=%p pending=%v", a.syncJobs, job, a.syncRestartPending)
 	}
 	job.busy.Store(false)
 	a.restartSyncIfPending()
-	if a.syncJob == job {
+	if len(a.syncJobs) == 1 && a.syncJobs[0] == job {
 		t.Fatal("the pending sync restart did not start a new job")
 	}
-	if a.syncJob == nil || a.syncJob.settings.IntervalSeconds != 30 {
-		t.Fatalf("new job settings = %+v", a.syncJob)
+	if len(a.syncJobs) == 0 || a.syncJobs[0].settings.S3.IntervalSeconds != 30 {
+		t.Fatalf("new job settings = %+v", a.syncJobs)
 	}
 }
 
@@ -598,10 +598,11 @@ func TestSyncSettingsDoNotInterruptRunningSync(t *testing.T) {
 func TestSettingsRemoteSyncServerFields(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.cfg.Sync = remote.Settings{
-		Enabled:     true,
-		Provider:    remote.ProviderHTTP,
-		ServerURL:   "https://notes.example.com",
-		ServerToken: "tok",
+		Server: remote.ServerSettings{
+			Enabled:     true,
+			ServerURL:   "https://notes.example.com",
+			ServerToken: "tok",
+		},
 	}
 	tt := ui.NewTester(a.view, 1180, 760)
 	if err := tt.Click("设置"); err != nil {
@@ -611,7 +612,7 @@ func TestSettingsRemoteSyncServerFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"类型", "自建服务", "服务地址", "访问令牌"} {
+	for _, want := range []string{"自建服务", "服务地址", "访问令牌"} {
 		if !tt.HasText(want) {
 			t.Fatalf("server settings lack %q: %q", want, tt.Texts())
 		}
@@ -636,12 +637,13 @@ func TestSyncSettingsPersistServer(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.testSyncFS = mustTestStore(t)
 	settings := remote.Settings{
-		Enabled:         true,
-		Provider:        remote.ProviderHTTP,
-		ServerURL:       "https://notes.example.com/vault",
-		ServerToken:     "tok",
-		IntervalSeconds: 30,
-		Manual:          true,
+		Server: remote.ServerSettings{
+			Enabled:         true,
+			ServerURL:       "https://notes.example.com/vault",
+			ServerToken:     "tok",
+			IntervalSeconds: 30,
+			Manual:          true,
+		},
 	}
 	a.cfg.Sync = settings
 	if err := a.applySyncSettings(); err != nil {
@@ -649,10 +651,107 @@ func TestSyncSettingsPersistServer(t *testing.T) {
 	}
 	t.Cleanup(a.stopSync)
 	loaded := loadConfig()
-	if loaded.Sync.Provider != remote.ProviderHTTP || loaded.Sync.ServerURL != settings.ServerURL {
+	if !loaded.Sync.Server.Enabled || loaded.Sync.Server.ServerURL != settings.Server.ServerURL {
 		t.Fatalf("settings not saved: %+v", loaded.Sync)
 	}
-	if loaded.Sync.ServerToken != "tok" {
+	if loaded.Sync.Server.ServerToken != "tok" {
 		t.Fatalf("token not saved: %+v", loaded.Sync)
+	}
+	if loaded.Sync.S3.Enabled {
+		t.Fatalf("the server settings turned S3 on: %+v", loaded.Sync)
+	}
+}
+
+// S3 and the server are independent switches with their own timing, and
+// both may sync at once.
+func TestSyncTwoRemotesAtOnce(t *testing.T) {
+	a, _, rel := newTestApp(t)
+	mirror := t.TempDir()
+	a.testSyncFS = mustTestStoreAt(t, mirror)
+	a.cfg.Sync = remote.Settings{
+		S3: remote.S3Settings{
+			Enabled: true, Endpoint: "https://s3.example.com", Bucket: "notes",
+			AccessKey: "key", SecretKey: "secret", Manual: true, IntervalSeconds: 30,
+		},
+		Server: remote.ServerSettings{
+			Enabled: true, ServerURL: "https://notes.example.com", Manual: true, IntervalSeconds: 60,
+		},
+	}
+	if err := a.applySyncSettings(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.stopSync)
+	if len(a.syncJobs) != 2 {
+		t.Fatalf("both remotes should have a job: %+v", a.syncJobs)
+	}
+	intervals := map[remote.Provider]time.Duration{}
+	for _, job := range a.syncJobs {
+		intervals[job.provider] = job.interval
+	}
+	if intervals[remote.ProviderS3] != 30*time.Second || intervals[remote.ProviderHTTP] != 60*time.Second {
+		t.Fatalf("each remote keeps its own interval: %v", intervals)
+	}
+
+	if !a.syncNow() {
+		t.Fatal("立即同步 did not reach the jobs")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(mirror, filepath.FromSlash(rel))); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the manual sync did not upload")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, name := range []string{"sync-state.json", "sync-state-http.json"} {
+		if _, err := os.Stat(filepath.Join(a.vault.Root, ".swift", name)); err != nil {
+			t.Fatalf("manifest %s: %v", name, err)
+		}
+	}
+
+	// Switching S3 off leaves the server's mirror running.
+	a.cfg.Sync.S3.Enabled = false
+	if err := a.applySyncSettings(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.syncJobs) != 1 || a.syncJobs[0].provider != remote.ProviderHTTP {
+		t.Fatalf("switching S3 off: %+v", a.syncJobs)
+	}
+	// Switching it back on runs both again.
+	a.cfg.Sync.S3.Enabled = true
+	if err := a.applySyncSettings(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.syncJobs) != 2 {
+		t.Fatalf("switching S3 back on: %+v", a.syncJobs)
+	}
+}
+
+// A config.json written by the single-remote version loads as the block of
+// the provider it used.
+func TestConfigMigratesSingleRemoteSettings(t *testing.T) {
+	oldOverride := configDirOverride
+	configDirOverride = t.TempDir()
+	t.Cleanup(func() { configDirOverride = oldOverride })
+	p, err := configPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"sync":{"enabled":true,"provider":"http","serverUrl":"https://notes.example.com","serverToken":"tok","intervalSeconds":30,"manual":true}}`
+	if err := os.WriteFile(p, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := loadConfig()
+	if !loaded.Sync.Server.Enabled || loaded.Sync.Server.ServerURL != "https://notes.example.com" ||
+		loaded.Sync.Server.ServerToken != "tok" || loaded.Sync.Server.IntervalSeconds != 30 || !loaded.Sync.Server.Manual {
+		t.Fatalf("server block = %+v", loaded.Sync.Server)
+	}
+	if loaded.Sync.S3.Enabled {
+		t.Fatalf("S3 turned on by a server config: %+v", loaded.Sync.S3)
 	}
 }

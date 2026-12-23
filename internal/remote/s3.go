@@ -58,7 +58,7 @@ var _ FS = (*S3Store)(nil)
 const s3Attempts = 4
 
 // NewS3Store opens the bucket s names.
-func NewS3Store(settings Settings) (*S3Store, error) {
+func NewS3Store(settings S3Settings) (*S3Store, error) {
 	settings = settings.Normalized()
 	// A store is only built for a remote that is turned on, and needs the
 	// fields S3 cannot do without.

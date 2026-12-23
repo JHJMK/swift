@@ -98,9 +98,6 @@ func loadConfig() *Config {
 		return cfg
 	}
 	_ = json.Unmarshal(b, cfg)
-	// A mirror to an NFS or SMB share of an earlier version is off now:
-	// only S3 is offered.
-	cfg.Sync = cfg.Sync.Migrated()
 	return cfg
 }
 

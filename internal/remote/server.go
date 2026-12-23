@@ -50,7 +50,7 @@ type ServerStore struct {
 var _ FS = (*ServerStore)(nil)
 
 // NewServerStore opens the server s names.
-func NewServerStore(settings Settings) (*ServerStore, error) {
+func NewServerStore(settings ServerSettings) (*ServerStore, error) {
 	settings = settings.Normalized()
 	settings.Enabled = true
 	if err := settings.Validate(); err != nil {

@@ -102,7 +102,8 @@
     │       ├── meta.json
     │       ├── data
     │       └── children
-    └── sync-state.json
+    ├── sync-state.json
+    └── sync-state-http.json
 ```
 
 ### 3.1 各部分的含义
@@ -127,7 +128,8 @@
 | `note-tabs.json` | 小记页面里外部文件标签的标题、正文和来源路径 |
 | `note-assets/` | 小记和文件标签共用的图片和附件 |
 | `trash/` | 回收站条目 |
-| `sync-state.json` | 远端同步清单（启用同步后出现） |
+| `sync-state.json` | S3 远端同步清单（启用 S3 同步后出现） |
+| `sync-state-http.json` | 自建服务远端同步清单（启用自建服务同步后出现） |
 | `shares.json` | 公开分享的文档和有效期（分享过文档后出现） |
 
 删除 `.swift/` 会丢失回收站、小记、排序、最近打开、阅读位置、同步状态和分享记录；文档本身可能仍在，但 Swift 会把它当作一个新的工作区。除非你清楚后果，否则不要删除。
