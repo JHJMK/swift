@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -236,17 +235,20 @@ type app struct {
 	errMsg    string
 
 	// syncJobs mirror the vault to its switched-on remotes while they
-	// run, one per remote, and syncNote is the message the sync settings
-	// show.
+	// run, one per remote.
 	syncJobs []*syncJob
-	// syncManual is the 立即同步 answers collected so far, shared with the
-	// jobs' goroutines under syncManualMu.
-	syncManualMu sync.Mutex
-	syncManual   *syncManualBatch
 	// testSyncFS, when set by tests, is the file system the mirror writes
 	// to instead of the S3 one the settings name.
-	testSyncFS          remote.FS
-	syncNote            syncNote
+	testSyncFS remote.FS
+	// syncNotes holds the test and manual-sync messages of S3 and the
+	// server separately, so one remote's error never shows under the
+	// other. syncNoteFor maps a provider to its note.
+	syncNotes [2]syncNote
+	// syncTab chooses which remote's settings show: 0 is S3 and 1 is the
+	// server. syncTabInit picks the first tab once, preferring the one
+	// that is enabled.
+	syncTab             int
+	syncTabInit         bool
 	syncResult          *syncResultState
 	showSyncSecret      bool
 	sidebarCollapsed    bool

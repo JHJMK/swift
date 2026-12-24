@@ -137,8 +137,8 @@ type syncResultState struct {
 	Failed  bool
 }
 
-// syncNote is the message under the remote sync settings, and the result
-// of a manual sync waiting for the window to show it.
+// syncNote is one remote's message in the sync settings, and the result
+// of its manual sync waiting for the window to show it.
 type syncNote struct {
 	mu     sync.Mutex
 	text   string
@@ -180,7 +180,7 @@ func (a *app) startSync() {
 	}
 	if a.vault == nil || !a.cfg.Sync.AnyEnabled() {
 		a.stopSync()
-		a.syncNote.set("", false)
+		a.clearSyncNotes()
 		return
 	}
 	settings := a.cfg.Sync.Normalized()
@@ -191,7 +191,7 @@ func (a *app) startSync() {
 	if err != nil {
 		// Keep a working mirror running when only the new settings are
 		// bad.
-		a.syncNote.set("同步未启动："+err.Error(), true)
+		a.setSyncNotes("同步未启动："+err.Error(), true)
 		a.scheduleSyncRetry()
 		return
 	}
@@ -241,13 +241,13 @@ func (a *app) startSync() {
 			for _, cancel := range cancels {
 				cancel()
 			}
-			a.syncNote.set("同步未启动："+err.Error(), true)
+			a.setSyncNotes("同步未启动："+err.Error(), true)
 			a.scheduleSyncRetry()
 			return
 		}
 	}
 	a.syncJobs = jobs
-	a.syncNote.set("", false)
+	a.clearSyncNotes()
 	for _, job := range jobs {
 		go job.run(job.ctx)
 	}
@@ -338,7 +338,7 @@ func (a *app) applySyncSettings() error {
 		}
 		if a.syncBusy() {
 			a.syncRestartPending = true
-			a.syncNote.set("设置已保存，当前同步结束后会重启同步。", false)
+			a.setSyncNotes("设置已保存，当前同步结束后会重启同步。", false)
 			a.flashToast("设置已保存，当前同步结束后会重启同步")
 			return nil
 		}
@@ -362,120 +362,119 @@ func (a *app) restartSyncIfPending() {
 	a.update()
 }
 
-// syncNow asks the running job to sync at once and reports whether
-// there is a job to ask. The result arrives in the window as a popup.
-func (a *app) syncNow() bool {
-	if len(a.syncJobs) == 0 {
+// syncNow asks the job of one remote to sync at once and reports whether
+// that remote has a job. Only that remote's mirror runs.
+func (a *app) syncNow(provider remote.Provider) bool {
+	job := a.syncJobFor(provider)
+	if job == nil {
 		return false
 	}
-	batch := &syncManualBatch{done: map[remote.Provider]syncOutcome{}}
-	for _, job := range a.syncJobs {
-		batch.providers = append(batch.providers, job.provider)
-	}
-	a.syncManualMu.Lock()
-	a.syncManual = batch
-	a.syncManualMu.Unlock()
-	for _, job := range a.syncJobs {
-		job.SyncNow()
-	}
+	job.SyncNow()
 	return true
 }
 
-// syncOutcome is the answer of one remote to a press of 立即同步.
-type syncOutcome struct {
-	res remote.Result
-	err error
+// syncNoteFor returns the message slot of one remote.
+func (a *app) syncNoteFor(provider remote.Provider) *syncNote {
+	if provider == remote.ProviderHTTP {
+		return &a.syncNotes[1]
+	}
+	return &a.syncNotes[0]
 }
 
-// syncManualBatch collects the outcomes of one press of 立即同步, one per
-// switched-on remote, so the popup names each of them.
-type syncManualBatch struct {
-	providers []remote.Provider
-	done      map[remote.Provider]syncOutcome
+// syncJobFor finds the job mirroring to provider, if it is on.
+func (a *app) syncJobFor(provider remote.Provider) *syncJob {
+	for _, job := range a.syncJobs {
+		if job.provider == provider {
+			return job
+		}
+	}
+	return nil
 }
 
-// manualSyncDone shows the outcome of 立即同步. It runs on the sync job's
-// goroutine, so it only touches the locked note; the window picks the
-// popup up in its next frame.
+// setSyncNotes stores a message that concerns the whole sync settings (a
+// start failure, or a save that waits for the running pass) in both
+// remote slots.
+func (a *app) setSyncNotes(text string, isErr bool) {
+	for i := range a.syncNotes {
+		a.syncNotes[i].set(text, isErr)
+	}
+}
+
+func (a *app) clearSyncNotes() {
+	a.setSyncNotes("", false)
+}
+
+// takeSyncResult moves a pending result from either remote's slot to the
+// window. Only one popup shows at a time.
+func (a *app) takeSyncResult() *syncResultState {
+	var result *syncResultState
+	for i := range a.syncNotes {
+		if r := a.syncNotes[i].takeResult(); r != nil {
+			result = r
+		}
+	}
+	return result
+}
+
+// manualSyncDone shows the outcome of one remote's 立即同步. It runs on
+// the sync job's goroutine, so it only touches that remote's locked note.
 func (a *app) manualSyncDone(provider remote.Provider, res remote.Result, err error) {
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	a.syncManualMu.Lock()
-	batch := a.syncManual
-	if batch == nil {
-		batch = &syncManualBatch{providers: []remote.Provider{provider}, done: map[remote.Provider]syncOutcome{}}
-		a.syncManual = batch
-	}
-	batch.done[provider] = syncOutcome{res: res, err: err}
-	if len(batch.done) < len(batch.providers) {
-		a.syncManualMu.Unlock()
-		return
-	}
-	a.syncManualMu.Unlock()
-
-	failed := false
-	var lines []string
-	var details []string
-	for _, p := range batch.providers {
-		o := batch.done[p]
-		name := syncProviderLabel(p)
-		if o.err != nil {
-			failed = true
-			details = append(details, name+"："+o.err.Error())
-			if o.res.Uploaded > 0 || o.res.Deleted > 0 {
-				lines = append(lines, fmt.Sprintf("%s：同步失败前上传 %d 个文件，删除 %d 个文件。", name, o.res.Uploaded, o.res.Deleted))
-			} else {
-				lines = append(lines, name+" 同步失败。")
-			}
-			continue
+	name := syncProviderLabel(provider)
+	note := a.syncNoteFor(provider)
+	if err != nil {
+		msg := fmt.Sprintf("上传 %d 个文件，删除 %d 个文件。", res.Uploaded, res.Deleted)
+		if res.Uploaded == 0 && res.Deleted == 0 {
+			msg = "没有文件成功同步。"
 		}
-		if o.res.Uploaded > 0 || o.res.Deleted > 0 {
-			lines = append(lines, fmt.Sprintf("%s：上传 %d 个文件，删除 %d 个文件。", name, o.res.Uploaded, o.res.Deleted))
-		} else {
-			lines = append(lines, name+"：远端已经是最新的，没有文件需要上传或删除。")
-		}
-	}
-	msg := strings.Join(lines, " ")
-	if failed {
-		a.syncNote.set("同步失败："+strings.Join(details, "；"), true)
-		a.syncNote.setResult(&syncResultState{
+		detail := name + "：" + err.Error()
+		note.set("同步失败："+detail, true)
+		note.setResult(&syncResultState{
 			Title:   "远端同步失败",
-			Message: msg,
-			Detail:  strings.Join(details, "\n"),
+			Message: name + "：" + msg,
+			Detail:  detail,
 			Failed:  true,
 		})
-	} else {
-		a.syncNote.set(msg, false)
-		a.syncNote.setResult(&syncResultState{Title: "远端同步完成", Message: msg})
+		a.update()
+		return
 	}
+	msg := "远端已经是最新的，没有文件需要上传或删除。"
+	if res.Uploaded > 0 || res.Deleted > 0 {
+		msg = fmt.Sprintf("上传 %d 个文件，删除 %d 个文件。", res.Uploaded, res.Deleted)
+	}
+	note.set(name+"："+msg, false)
+	note.setResult(&syncResultState{Title: "远端同步完成", Message: name + "：" + msg})
 	a.update()
 }
 
-// testSync checks the remote's address and credentials without touching
+// testSync checks one remote's address and credentials without touching
 // the vault's manifest.
-func (a *app) testSync() {
-	remotes, err := a.cfg.Sync.Normalized().Remotes()
+func (a *app) testSync(provider remote.Provider) {
+	settings := a.cfg.Sync.Normalized()
+	var store remote.FS
+	var err error
+	if provider == remote.ProviderHTTP {
+		store, err = settings.Server.FS()
+	} else {
+		store, err = settings.S3.FS()
+	}
+	note := a.syncNoteFor(provider)
 	if err != nil {
-		a.syncNote.set(err.Error(), true)
+		note.set(err.Error(), true)
 		return
 	}
-	a.syncNote.set("正在测试连接…", false)
+	name := syncProviderLabel(provider)
+	note.set("正在测试连接…", false)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		var parts []string
-		failed := false
-		for _, r := range remotes {
-			name := syncProviderLabel(r.Provider)
-			if err := r.FS.Ping(ctx); err != nil {
-				parts = append(parts, name+" 连接失败："+err.Error())
-				failed = true
-			} else {
-				parts = append(parts, name+" 连接成功。")
-			}
+		if err := store.Ping(ctx); err != nil {
+			note.set(name+" 连接失败："+err.Error(), true)
+		} else {
+			note.set(name+" 连接成功。", false)
 		}
-		a.syncNote.set(strings.Join(parts, " "), failed)
 		a.update()
 	}()
 }

@@ -15,7 +15,7 @@ func (a *app) view(c *ui.Context) {
 	a.finishLakebookImport()
 	a.restartSyncIfPending()
 	a.applyTheme(c)
-	if result := a.syncNote.takeResult(); result != nil {
+	if result := a.takeSyncResult(); result != nil {
 		a.syncResult = result
 	}
 	if a.deferred != nil {

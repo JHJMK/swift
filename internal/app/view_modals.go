@@ -211,24 +211,23 @@ func (a *app) settingsModal(c *ui.Context) {
 					a.syncStatus(c)
 				}
 
-				msg, isErr := a.syncNote.get()
-				if !isErr {
-					for _, job := range a.syncJobs {
-						if st := job.engine.Status(); st.LastErr != "" {
-							msg, isErr = "同步失败："+st.LastErr, true
-							break
+				if a.settingsSection == settingsSync {
+					provider := a.syncTabProvider()
+					msg, isErr := a.syncNoteFor(provider).get()
+					if !isErr {
+						if job := a.syncJobFor(provider); job != nil {
+							if st := job.engine.Status(); st.LastErr != "" {
+								msg, isErr = "同步失败："+st.LastErr, true
+							}
 						}
 					}
-				}
-				if !a.cfg.Sync.AnyEnabled() {
-					msg = ""
-				}
-				if msg != "" {
-					color := t.TextMuted
-					if isErr {
-						color = t.Danger
+					if msg != "" {
+						color := t.TextMuted
+						if isErr {
+							color = t.Danger
+						}
+						ui.Text(c, msg).FontSize(12).TextColor(color)
 					}
-					ui.Text(c, msg).FontSize(12).TextColor(color)
 				}
 
 				ui.Box(c).Height(1).Background(t.Border)
@@ -239,7 +238,7 @@ func (a *app) settingsModal(c *ui.Context) {
 					ui.Box(c).Grow(1)
 					if ui.PrimaryButton(c, "完成").Clicked() {
 						if err := a.applySyncSettings(); err != nil {
-							a.syncNote.set(err.Error(), true)
+							a.setSyncNotes(err.Error(), true)
 							a.update()
 						} else {
 							a.settingsOpen = false
