@@ -595,7 +595,10 @@ function makeEditorState(doc: string): EditorState {
           syncChanged();
         }
         if (update.selectionSet) {
-          queueOutline();
+          // A caret move does not change the outline's headings; only the
+          // marked heading may change with the scroll, which the scroll
+          // listener syncs. Rebuilding the list re-parsed the whole
+          // document on every click.
           if (!loading) revealCursorSoon();
         }
         if (update.docChanged || update.selectionSet) {
@@ -672,17 +675,32 @@ function makeEditorState(doc: string): EditorState {
 
 /** searchMatches lists every match of a query, up to a cap; null when
  * there are more than that. */
+type SearchMatch = { from: number; to: number };
+
 function searchMatches(
   state: EditorState,
   query: SearchQuery,
-): Array<{ from: number; to: number }> | null {
-  const out: Array<{ from: number; to: number }> = [];
+): SearchMatch[] | null {
+  const out: SearchMatch[] = [];
   const cursor = query.getCursor(state);
   for (let m = cursor.next(); !m.done; m = cursor.next()) {
     if (out.length >= 10000) return null;
     out.push({ from: m.value.from, to: m.value.to });
   }
   return out;
+}
+
+// The counter is written on every update, but its matches only change
+// with the document or the query. Keep the last list instead of scanning
+// the whole document again for a selection move.
+let searchCache: { doc: EditorState["doc"]; key: string; matches: SearchMatch[] | null } | null = null;
+
+function searchMatchesCached(state: EditorState, query: SearchQuery): SearchMatch[] | null {
+  const key = `${query.search}\u0000${query.caseSensitive}\u0000${query.regexp}\u0000${query.wholeWord}\u0000${query.literal}`;
+  if (searchCache && searchCache.doc === state.doc && searchCache.key === key) return searchCache.matches;
+  const matches = searchMatches(state, query);
+  searchCache = { doc: state.doc, key, matches };
+  return matches;
 }
 
 /** updateSearch keeps the find bar's counter current and, when the query
@@ -701,7 +719,7 @@ function updateSearch(update: ViewUpdate): void {
     query.wholeWord === before.wholeWord &&
     query.literal === before.literal;
   if ((opened || !sameQuery) && query.valid && query.search) {
-    const matches = searchMatches(state, query);
+    const matches = searchMatchesCached(state, query);
     if (matches && matches.length > 0) {
       const pos = state.selection.main.from;
       const match = matches.find((m) => m.from >= pos) ?? matches[0];
@@ -734,7 +752,7 @@ function updateSearchCount(state: EditorState): void {
     count.textContent = "";
     return;
   }
-  const matches = searchMatches(state, query);
+  const matches = searchMatchesCached(state, query);
   if (!matches) {
     count.textContent = "10000+";
     return;
@@ -1188,6 +1206,7 @@ function openDocument(payload: OpenPayload) {
   els.outline.hidden = !payload.outlineOpen;
   els.outlineResizer.hidden = !payload.outlineOpen;
   view.setState(makeEditorState(payload.content));
+  searchCache = null;
   // A page that is only a table opens with the caret on the blank line
   // after it, so the table is shown rendered instead of as the active
   // source block. Clicking the table still enters its source.
@@ -1318,6 +1337,7 @@ function reloadDocument(payload: ReloadPayload) {
   currentMarkdown = payload.content;
   if (current) current.content = payload.content;
   view.setState(makeEditorState(payload.content));
+  searchCache = null;
   setReadOnly(readOnly);
   view.dispatch({ selection: { anchor, head } });
   loading = false;

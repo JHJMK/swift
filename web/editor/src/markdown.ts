@@ -541,5 +541,15 @@ export function countWords(text: string): number {
 
 /** countCharacters is Obsidian's character count: every code point. */
 export function countCharacters(text: string): number {
-  return Array.from(text).length;
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // A surrogate pair is one character; count it once.
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    count++;
+  }
+  return count;
 }

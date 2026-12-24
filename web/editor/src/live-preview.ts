@@ -92,9 +92,24 @@ interface PreviewValue {
   decorations: DecorationSet;
   atomic: DecorationSet;
   held: boolean;
+  /** activeLineKey: the lines whose source is shown because the caret is
+   * in them. A selection change that leaves it the same needs no rebuild. */
+  active: string;
 }
 
 let viewRef: EditorView | null = null;
+
+/** activeLineKey names the lines a selection shows as source instead of
+ * as their rendering. */
+function activeLineKey(state: EditorState): string {
+  const lines = new Set<number>();
+  for (const range of state.selection.ranges) {
+    const from = state.doc.lineAt(range.from).number - 1;
+    const to = state.doc.lineAt(range.to).number - 1;
+    for (let n = from; n <= to; n++) lines.add(n);
+  }
+  return [...lines].sort((a, b) => a - b).join(",");
+}
 
 // Sanitizing a block parses it as DOM, which is too costly to repeat on
 // every caret move; the same source with the same document resolves to
@@ -120,6 +135,12 @@ export function attachView(view: EditorView) {
 // coordinates; without them drawSelection paints giant stray rectangles
 // when a drag momentarily ends inside a hidden marker.
 const hiddenMark = Decoration.replace({});
+
+// Most lines hold no inline markup at all. The scanner walks a character
+// at a time, so a quick check for a character that can start a span is
+// much cheaper than the walk. It names everything inline() looks at:
+// escapes, code, links, HTML, emphasis, highlight and bare URLs.
+const inlineTrigger = /[\\`*\[<]|~~|==|https?:\/\//i;
 
 function lineActive(active: Set<number>, n: number): boolean {
   return active.has(n);
@@ -157,6 +178,7 @@ function build(
       for (let n = from; n <= to; n++) active.add(n);
     }
   }
+  const activeKey = options.preview() ? "" : activeLineKey(state);
 
   const decos: Range<Decoration>[] = [];
   const atomicRanges: Range<Decoration>[] = [];
@@ -263,6 +285,7 @@ function build(
     toOffset = text.length,
     escaped = escapeMask(text),
   ) => {
+    if (!inlineTrigger.test(text)) return;
     let i = fromOffset;
     const n = toOffset;
     const lower = text.toLowerCase();
@@ -905,7 +928,7 @@ function build(
 
   const decorations = Decoration.set(decos, true);
   const atomic = Decoration.set(atomicRanges, true);
-  return { decorations, atomic, held };
+  return { decorations, atomic, held, active: activeKey };
 }
 
 /** livePreview is the Obsidian-style live preview of a Markdown document. */
@@ -925,11 +948,19 @@ export function livePreview(options: LivePreviewOptions): Extension {
       }
       if (
         tr.docChanged ||
-        tr.selection ||
         heldChanged ||
         tr.effects.some((effect) => effect.is(reloadMermaid) || effect.is(refreshPreview))
       ) {
         return build(tr.state, options, held);
+      }
+      if (tr.selection) {
+        // Moving the caret inside the same line (or selecting within the
+        // same lines) does not change which lines show their source. The
+        // decorations built for the whole document would be identical, so
+        // keep them: a rebuild costs a pass over every line.
+        return options.preview() || activeLineKey(tr.state) === value.active
+          ? value
+          : build(tr.state, options, held);
       }
       return value;
     },
