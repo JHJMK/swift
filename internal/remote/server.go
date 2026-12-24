@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,17 +13,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// The API a server of one's own speaks. It is small on purpose: the
-// mirror only sends whole files and deletes them, so the server needs no
-// listing, no multipart uploads and no S3 signatures.
+// The API a server of one's own speaks. The mirror sends whole files
+// and deletes them; restoring a new vault lists and reads them. Neither
+// needs multipart uploads or S3 signatures.
 //
 //	PUT    {base}/v1/files/{path}   the file's bytes, its Content-Type
 //	DELETE {base}/v1/files/{path}   404 is success, as it is for S3
+//	GET    {base}/v1/index          every file path, for restore
+//	GET    {base}/v1/files/{path}   the file's bytes, for restore
 //	PUT    {base}/v1/probe/{id}     the test connection's object
 //	DELETE {base}/v1/probe/{id}
 //
@@ -231,6 +235,92 @@ func (s *ServerStore) Ping(ctx context.Context) error {
 		return fmt.Errorf("删除测试对象失败：%w", err)
 	}
 	return nil
+}
+
+// List reads the server's file index, which the restore flow uses to
+// learn every path in a new vault before downloading it.
+func (s *ServerStore) List(ctx context.Context) ([]string, error) {
+	u := s.url("index")
+	var out []string
+	op := func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return err
+		}
+		s.authorize(req)
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+			message := strings.TrimSpace(string(body))
+			if message == "" {
+				message = http.StatusText(resp.StatusCode)
+			}
+			return &serverHTTPError{Status: resp.StatusCode, Message: truncate(message, 400)}
+		}
+		var index struct {
+			Files []struct {
+				Path  string `json:"path"`
+				Size  int64  `json:"size"`
+				MTime int64  `json:"mtime"`
+			} `json:"files"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&index); err != nil {
+			return fmt.Errorf("解析远端清单失败：%w", err)
+		}
+		files := make([]string, 0, len(index.Files))
+		for _, f := range index.Files {
+			if err := checkRel(f.Path); err != nil {
+				continue
+			}
+			files = append(files, f.Path)
+		}
+		sort.Strings(files)
+		out = files
+		return nil
+	}
+	if err := s.retry(ctx, op); err != nil {
+		return nil, fmt.Errorf("读取远端清单失败：%w", err)
+	}
+	return out, nil
+}
+
+// Open downloads one file. The caller closes the returned body.
+func (s *ServerStore) Open(ctx context.Context, rel string) (io.ReadCloser, error) {
+	u, err := s.fileURL(rel)
+	if err != nil {
+		return nil, err
+	}
+	var body io.ReadCloser
+	op := func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return err
+		}
+		s.authorize(req)
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+			_ = resp.Body.Close()
+			message := strings.TrimSpace(string(data))
+			if message == "" {
+				message = http.StatusText(resp.StatusCode)
+			}
+			return &serverHTTPError{Status: resp.StatusCode, Message: truncate(message, 400)}
+		}
+		body = resp.Body
+		return nil
+	}
+	if err := s.retry(ctx, op); err != nil {
+		return nil, fmt.Errorf("下载 %s 失败：%w", rel, err)
+	}
+	return body, nil
 }
 
 // retry runs op until it succeeds, fails for good, or the context ends.

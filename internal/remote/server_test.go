@@ -2,11 +2,13 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +61,36 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(f.objects, r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
+	case http.MethodGet:
+		if r.URL.Path == "/v1/index" {
+			var paths []string
+			for p := range f.objects {
+				if rel, ok := strings.CutPrefix(p, "/v1/files/"); ok {
+					paths = append(paths, rel)
+				}
+			}
+			sort.Strings(paths)
+			type fileInfo struct {
+				Path  string `json:"path"`
+				Size  int64  `json:"size"`
+				MTime int64  `json:"mtime"`
+			}
+			resp := struct {
+				Files []fileInfo `json:"files"`
+			}{}
+			for _, rel := range paths {
+				resp.Files = append(resp.Files, fileInfo{Path: rel, Size: int64(len(f.objects["/v1/files/"+rel])), MTime: 1})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		if body, ok := f.objects[r.URL.Path]; ok {
+			_, _ = io.WriteString(w, body)
+			return
+		}
+		http.NotFound(w, r)
+		return
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -114,6 +146,46 @@ func TestServerStorePutFile(t *testing.T) {
 	}
 	if got := fake.objects["/v1/files/知识库/文档 一.md"]; got != "正文\n" {
 		t.Fatalf("object = %q", got)
+	}
+}
+
+func TestServerStoreListAndOpen(t *testing.T) {
+	store, fake := newTestServerStore(t, "", "secret-token")
+	fake.mu.Lock()
+	fake.objects = map[string]string{
+		"/v1/files/知识库/一.md":   "one",
+		"/v1/files/知识库/子/二.md": "two",
+		"/v1/probe/p":          "probe",
+	}
+	fake.mu.Unlock()
+
+	paths, err := store.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(paths, ",") != "知识库/一.md,知识库/子/二.md" {
+		t.Fatalf("List = %v", paths)
+	}
+	for _, req := range fake.requests {
+		if req.path != "/v1/index" || req.method != http.MethodGet || req.auth != "Bearer secret-token" {
+			t.Fatalf("index request = %+v", req)
+		}
+	}
+	rc, err := store.Open(context.Background(), "知识库/子/二.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(body) != "two" {
+		t.Fatalf("Open = %q", body)
+	}
+	last := fake.requests[len(fake.requests)-1]
+	if last.method != http.MethodGet || last.path != "/v1/files/知识库/子/二.md" || last.auth != "Bearer secret-token" {
+		t.Fatalf("download request = %+v", last)
+	}
+	if _, err := store.Open(context.Background(), "没有.md"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("missing Open error = %v", err)
 	}
 }
 

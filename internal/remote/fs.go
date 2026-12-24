@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"time"
 )
@@ -25,6 +26,11 @@ type FS interface {
 	Target() string
 	// Describe names the remote for people.
 	Describe() string
+	// List reports the paths currently on the remote. Restoring a new
+	// vault uses it; the mirror itself does not.
+	List(ctx context.Context) ([]string, error)
+	// Open reads one remote file for restoring it to a new vault.
+	Open(ctx context.Context, rel string) (io.ReadCloser, error)
 }
 
 // checkRel checks a vault-relative path before a store turns it into an

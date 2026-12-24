@@ -255,6 +255,9 @@ func (a *app) syncFooterButtons(c *ui.Context) {
 	if !a.syncRemoteEnabled(provider) {
 		return
 	}
+	if a.syncRestoring.Load() {
+		return
+	}
 	if ui.Button(c, "测试连接").Padding(3, 10).Clicked() {
 		a.testSync(provider)
 		a.update()
@@ -274,6 +277,18 @@ func (a *app) syncFooterButtons(c *ui.Context) {
 				msg = "同步尚未启动。"
 			}
 			a.syncNoteFor(provider).setResult(&syncResultState{Title: "远端同步失败", Message: msg, Failed: true})
+		}
+		a.update()
+	}
+	if ui.Button(c, "从远端恢复…").Padding(3, 10).Clicked() {
+		name := syncProviderLabel(provider)
+		a.confirm = &confirmState{
+			Title:   "从远端恢复到本地",
+			Message: "会从" + name + "下载文档到当前空的文档目录。只适用于新电脑或空目录，不会覆盖已有文件。继续？",
+			OKLabel: "开始恢复",
+			OnOK: func() {
+				a.restoreFromRemote(provider)
+			},
 		}
 		a.update()
 	}

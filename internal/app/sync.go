@@ -180,11 +180,13 @@ func (a *app) startSync() {
 	}
 	if a.vault == nil || !a.cfg.Sync.AnyEnabled() {
 		a.stopSync()
+		a.syncQueued = nil
 		a.clearSyncNotes()
 		return
 	}
 	settings := a.cfg.Sync.Normalized()
 	if len(a.syncJobs) > 0 && a.syncJobs[0].settings == settings {
+		a.flushQueuedSyncs()
 		return
 	}
 	remotes, err := settings.Remotes()
@@ -251,6 +253,7 @@ func (a *app) startSync() {
 	for _, job := range jobs {
 		go job.run(job.ctx)
 	}
+	a.flushQueuedSyncs()
 }
 
 // syncStatePath is where the manifest of one remote's mirror lives. S3
@@ -334,6 +337,7 @@ func (a *app) applySyncSettings() error {
 	if len(a.syncJobs) > 0 {
 		if a.syncJobs[0].settings == settings {
 			a.syncRestartPending = false
+			a.flushQueuedSyncs()
 			return nil
 		}
 		if a.syncBusy() {
@@ -365,12 +369,35 @@ func (a *app) restartSyncIfPending() {
 // syncNow asks the job of one remote to sync at once and reports whether
 // that remote has a job. Only that remote's mirror runs.
 func (a *app) syncNow(provider remote.Provider) bool {
+	if a.syncRestartPending {
+		if a.syncQueued == nil {
+			a.syncQueued = make(map[remote.Provider]bool)
+		}
+		a.syncQueued[provider] = true
+		return true
+	}
 	job := a.syncJobFor(provider)
 	if job == nil {
 		return false
 	}
 	job.SyncNow()
 	return true
+}
+
+// flushQueuedSyncs hands 立即同步 requests saved during a pending restart
+// to the jobs that now run those settings. Each channel holds one request,
+// so repeated clicks still mean one pass.
+func (a *app) flushQueuedSyncs() {
+	queued := a.syncQueued
+	if len(queued) == 0 {
+		return
+	}
+	a.syncQueued = nil
+	for provider := range queued {
+		if job := a.syncJobFor(provider); job != nil {
+			job.SyncNow()
+		}
+	}
 }
 
 // syncNoteFor returns the message slot of one remote.
@@ -474,6 +501,55 @@ func (a *app) testSync(provider remote.Provider) {
 			note.set(name+" 连接失败："+err.Error(), true)
 		} else {
 			note.set(name+" 连接成功。", false)
+		}
+		a.update()
+	}()
+}
+
+// restoreFromRemote downloads the selected remote into a new vault. It
+// goes through the same engine as a normal sync, so the manifest is
+// seeded for the files it brought in.
+func (a *app) restoreFromRemote(provider remote.Provider) {
+	if a.syncRestoring.Load() {
+		return
+	}
+	note := a.syncNoteFor(provider)
+	if err := a.applySyncSettings(); err != nil {
+		a.setSyncNotes(err.Error(), true)
+		a.update()
+		return
+	}
+	job := a.syncJobFor(provider)
+	if job == nil {
+		note.set("同步尚未启动，无法恢复。", true)
+		a.update()
+		return
+	}
+	name := syncProviderLabel(provider)
+	a.syncRestoring.Store(true)
+	note.set("正在从"+name+"读取文件列表…", false)
+	a.update()
+	go func() {
+		res, err := job.engine.Restore(context.Background())
+		a.syncRestoring.Store(false)
+		a.syncRestoreDone.Store(true)
+		switch {
+		case err != nil:
+			note.set("从远端恢复失败："+err.Error(), true)
+			note.setResult(&syncResultState{
+				Title:   "远端恢复失败",
+				Message: "没有完成从远端恢复到本地。",
+				Detail:  err.Error(),
+				Failed:  true,
+			})
+		case res.Restored == 0:
+			msg := "远端没有可恢复的文件。"
+			note.set(msg, false)
+			note.setResult(&syncResultState{Title: "远端恢复完成", Message: msg})
+		default:
+			msg := fmt.Sprintf("已从%s恢复 %d 个文件到本地。", name, res.Restored)
+			note.set(msg, false)
+			note.setResult(&syncResultState{Title: "远端恢复完成", Message: msg})
 		}
 		a.update()
 	}()

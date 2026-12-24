@@ -237,7 +237,10 @@ func (a *app) settingsModal(c *ui.Context) {
 					}
 					ui.Box(c).Grow(1)
 					if ui.PrimaryButton(c, "完成").Clicked() {
-						if err := a.applySyncSettings(); err != nil {
+						if a.syncRestoring.Load() {
+							a.setSyncNotes("正在从远端恢复，请稍候…", false)
+							a.update()
+						} else if err := a.applySyncSettings(); err != nil {
 							a.setSyncNotes(err.Error(), true)
 							a.update()
 						} else {

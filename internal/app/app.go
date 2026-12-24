@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -247,8 +248,17 @@ type app struct {
 	// syncTab chooses which remote's settings show: 0 is S3 and 1 is the
 	// server. syncTabInit picks the first tab once, preferring the one
 	// that is enabled.
-	syncTab             int
-	syncTabInit         bool
+	syncTab     int
+	syncTabInit bool
+	// syncQueued remembers 立即同步 requests made while a settings change
+	// waits for the running sync. They are sent to the new jobs once the
+	// restart happens, so closing the settings window does not lose them.
+	syncQueued map[remote.Provider]bool
+	// syncRestoring is set while a restore from a remote runs; the UI
+	// hides the other sync actions until it ends. syncRestoreDone asks
+	// the next view to reload the tree after files arrived.
+	syncRestoring       atomic.Bool
+	syncRestoreDone     atomic.Bool
 	syncResult          *syncResultState
 	showSyncSecret      bool
 	sidebarCollapsed    bool
