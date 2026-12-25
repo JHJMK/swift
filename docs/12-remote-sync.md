@@ -92,7 +92,7 @@ Secret Key：...
 
 接口很小，只需要 `PUT/DELETE /v1/files/...` 和 `PUT/DELETE /v1/probe/...`，完整协议、状态码、路径安全和存储建议见[自建同步服务接口](16-custom-sync-server.md)。
 
-不想自己实现服务端时，可以使用配套的 go-zero 服务端 `swift-server`：它指定存储目录保存镜像，并提供一键安装脚本（交互引导存储目录、监听地址和访问令牌，自动配置 systemd 或 OpenRC 后台服务）。安装后在 Swift 里填服务地址和令牌即可，详见[第 8 节](16-custom-sync-server.md#8-用-swift-server-快速部署)。
+不想自己实现服务端时，可以使用配套的 go-zero 服务端 [`swift-server`](https://github.com/JHJMK/swift-server)：它指定存储目录保存镜像，并提供一键安装脚本（交互引导存储目录、监听地址和访问令牌，自动配置 systemd 或 OpenRC 后台服务）。安装后在 Swift 里填服务地址和令牌即可，详见[第 8 节](16-custom-sync-server.md#8-用-swift-server-快速部署)。
 
 > 自建服务目前只做单向备份，不支持 PDF 分享（分享只走 S3）。
 

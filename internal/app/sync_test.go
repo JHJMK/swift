@@ -615,7 +615,7 @@ func TestSettingsRemoteSyncServerFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"自建服务", "服务地址", "访问令牌"} {
+	for _, want := range []string{"自建服务", "服务地址", "访问令牌", "https://github.com/JHJMK/swift-server"} {
 		if !tt.HasText(want) {
 			t.Fatalf("server settings lack %q: %q", want, tt.Texts())
 		}

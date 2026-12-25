@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"swift/internal/remote"
@@ -10,6 +11,9 @@ import (
 
 // syncHTTPLabel is how the app's own server is named in the settings.
 const syncHTTPLabel = "自建服务"
+
+// swiftServerRepo is the open-source server that speaks the sync API.
+const swiftServerRepo = "https://github.com/JHJMK/swift-server"
 
 const (
 	syncTabS3 = iota
@@ -142,6 +146,13 @@ func (a *app) serverSyncFields(c *ui.Context, s *remote.ServerSettings) {
 					a.update()
 				}
 			})
+		})
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "服务端程序").FontSize(12).TextColor(t.TextMuted)
+			ui.Box(c).Width(4)
+			ui.Text(c, swiftServerRepo).FontSize(12).TextColor(t.Accent).Underline().
+				Cursor(ui.CursorPointer).Selectable().Role(ui.RoleLink).
+				OnClick(func() { mygo.Shell.OpenExternal(swiftServerRepo) })
 		})
 	})
 }
