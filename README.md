@@ -14,7 +14,7 @@ Swift 把知识库式的内容管理和 Markdown 写作放在一起：知识库�
 - **知识库 + 目录树**：用知识库和目录管理多个主题；文档也可以有子文档，适合「主文档 + 补充材料」。
 - **舒服的中文写作**：实时预览、大纲、宽窄模式、查找替换、任务列表、代码块、表格和 Mermaid。
 - **该有的都有**：全局搜索、回收站、图片/附件管理、Lakebook 归档导入、Markdown/PDF/Word 导出。
-- **可控的远端备份**：把文档目录单向镜像到 S3 或自建 HTTP 服务，适合异地备份。
+- **可控的远端备份**：把文档目录单向镜像到 S3 或自建 HTTP 服务（配套的开源服务端 [`swift-server`](https://github.com/JHJMK/swift-server)）；新电脑可从远端恢复；自建服务可选只读网页版。
 - **可撤回的公开分享**：把一篇文档导出成 PDF，生成带有效期的链接，到期自动失效，也可以随时撤销。
 - **纯 Go 桌面应用**：核心逻辑用 Go 编写，界面由 MyGo 原生渲染，文档编辑区使用系统 WebView；不依赖 Electron。
 - **隐私友好**：默认离线，不含遥测；诊断日志只保存在本机，仅保留三天。
@@ -24,23 +24,26 @@ Swift 把知识库式的内容管理和 Markdown 写作放在一起：知识库�
 | 功能 | 说明 | 教程 |
 | --- | --- | --- |
 | 知识库管理 | 全部知识库页、常用固定、新建/重命名/导出/删除；引用外部文件夹作为可读写的外部知识库 | [知识库管理](docs/03-knowledge-bases.md) |
-| 阅读记忆 | 每个知识库分别记住上次打开的文档和滚动位置，再次进入时恢复 | [知识库管理](docs/03-knowledge-bases.md#3-打开知识库) |
+| 阅读记忆 | 每个知识库记住上次打开的文档；每篇文档各自记住阅读位置（按屏幕顶部的内容对齐），点回来接着读 | [知识库管理](docs/03-knowledge-bases.md#3-打开知识库) |
 | 目录与文档树 | 目录/分组、拖放、复制粘贴、置顶、移出、复制路径、子文档；最多 4 级 | [目录与文档树](docs/04-tree-and-documents.md) |
-| Markdown 写作 | 实时预览、标题、列表、任务、引用、代码块、表格、图片、附件、Mermaid、安全 HTML；右键可粘贴保留格式或纯文本；代码围栏成对删除，预览模式禁止剪切修改 | [编辑文档](docs/05-editing.md) / [Markdown 与内容块](docs/06-markdown-and-blocks.md) |
+| Markdown 写作 | 实时预览、标题、列表、任务、引用、代码块、图片、附件、Mermaid、安全 HTML；右键可粘贴保留格式或纯文本；代码围栏成对删除，预览模式禁止剪切修改；右键选区可复制/剪切，代码块可从围栏行开始拖选 | [编辑文档](docs/05-editing.md) / [Markdown 与内容块](docs/06-markdown-and-blocks.md) |
+| 表格 | 像 ONES 一样用行、列手柄插入/删除行列并选中整行整列；拖边界圆点改列宽/行高；单元格菜单可换背景色、开关行标题/列标题/条纹/表格线；拖选单元格、粘贴 Markdown 或 HTML 表格 | [表格](docs/06-markdown-and-blocks.md#8-表格) |
 | 小记 | 不属于任何知识库的速记，外部打开的 Markdown 也在小记的标签页中，之后可保存到知识库 | [小记](docs/07-quick-note.md) |
 | 全局搜索 | 在标题和正文中搜索，可限定全部知识库、某个知识库或当前资源 | [搜索](docs/08-search.md) |
 | 回收站 | 还原、彻底删除、清空；清理不再被引用的图片和附件 | [回收站](docs/09-trash.md) |
 | 导入 | 复制导入 Markdown 文件夹、引用外部知识库、Lakebook 归档、单篇 md/txt/docx；从系统直接用 Swift 打开 .md / .txt | [导入](docs/10-import.md) |
 | 导出 | 文档 Markdown ZIP（含图片）、PDF、Word，整库 ZIP | [导出](docs/11-export.md) |
-| 远端同步 | S3 或自建 HTTP 服务单向镜像；自动或手动；回收站删除后同步远端 | [远端同步](docs/12-remote-sync.md) |
+| 远端同步 | S3 和自建 HTTP 服务是**两个独立远端**，各有开关和自动同步频率，可分 tab 测试/立即同步；单向镜像；回收站删除后同步远端；空目录可从远端恢复；自建服务可选只读网页版，服务端可用配套的 [swift-server](https://github.com/JHJMK/swift-server) | [远端同步](docs/12-remote-sync.md) |
 | 公开分享 | 把文档导出成 PDF 上传到分享桶，生成 1/3/7 天或永久的链接 | [远端同步](docs/12-remote-sync.md#11-分享文档pdf) |
-| 页面设置 | 全局默认行距、字号和打开模式（编辑/阅读），每篇文档可单独覆盖行距字号；不改写 Markdown | [编辑文档](docs/05-editing.md) |
+| 页面设置 | 全局默认行距、字号和打开模式（编辑/阅读），每篇文档可单独覆盖行距字号；缩进标记开关与 Tab 宽度；不改写 Markdown | [编辑文档](docs/05-editing.md) |
 | 诊断日志 | 本机日志、三天保留、导出 ZIP 排错 | [设置与数据](docs/13-settings-and-data.md) |
 | 后台运行 | 关闭窗口后驻留菜单栏/通知区域，后台继续同步；可在设置中选择关闭即退出 | [设置与数据](docs/13-settings-and-data.md#11-关闭窗口后台运行与退出) |
 
 ### 界面预览
 
 ![Swift 工作台](docs/images/workbench.png)
+
+![Swift 表格操作](docs/images/table.png)
 
 ![Swift 首次启动](docs/images/onboarding.png)
 
@@ -85,6 +88,9 @@ make dev
 ```sh
 # 当前平台
 make build
+
+# macOS（Intel + Apple 芯片）和 Windows
+make build-all
 
 # 指定平台
 make build PLATFORM=darwin/arm64
@@ -164,11 +170,11 @@ Windows 和 Linux 上把 `⌘` 换成 `Ctrl`。完整列表见[快捷键与技�
 ### 技术栈
 
 - **语言**：Go 1.27.3+，无 cgo。
-- **桌面框架**：[MyGo](https://github.com/egoist/mygo) 0.8.3，原生 UI + 系统 WebView。
+- **桌面框架**：[MyGo](https://github.com/egoist/mygo) 0.10.0，原生 UI + 系统 WebView。
 - **文档编辑器**：TypeScript + CodeMirror 6 + Vite，构建后嵌入 Go 二进制。
 - **图表**：Mermaid（Web 编辑器内置）。
 - **导入/导出**：Lakebook 归档解析、Markdown、DOCX、PDF。
-- **远端**：自行实现的 S3 Signature V4，以及自建服务的 HTTP 客户端。
+- **远端**：`remote.FS` 抽象层（自行实现 S3 Signature V4 的 S3 后端，以及自建服务的 HTTP 客户端），同步引擎只依赖这个接口。
 
 ### 项目结构
 
@@ -177,7 +183,7 @@ main.go
 internal/
 ├── app/          # MyGo 窗口、菜单、视图、编辑器桥接、导入导出、同步
 ├── vault/        # 文档目录：树、读写、资源、回收站、搜索、外部知识库
-├── remote/       # S3 / 自建服务单向镜像
+├── remote/       # FS 层（S3 / 自建服务）与单向镜像引擎
 ├── lakebook/     # Lakebook 归档解析与 HTML→Markdown
 └── markdown/     # 图片/链接引用重写
 web/editor/       # CodeMirror 编辑器源码（构建到 internal/app/webassets）
@@ -206,17 +212,9 @@ npm test        # 前端测试
 
 > 构建后的 `internal/app/webassets` 是生成目录，不要手工修改；改 `web/editor/src` 后重新构建。
 
-### 设计文档
-
-部分功能的设计和实现计划保留在 [`docs/superpowers/`](docs/superpowers/)：
-
-- [Lakebook 归档导入设计](docs/superpowers/specs/2026-11-07-lakebook-import-design.md)
-- [可调整侧栏宽度设计](docs/superpowers/specs/2026-11-08-resizable-panels-design.md)
-- [本地诊断日志设计](docs/superpowers/specs/2026-11-09-local-diagnostics-logging-design.md)
-
 ## 已知边界
 
-- **远端同步是单向镜像**，不是多端双向同步，也没有冲突合并；
+- **远端同步是单向镜像**，不是多端双向同步，也没有冲突合并；唯一从远端拉取的是空目录里的「从远端恢复」；自建服务的网页版只读，不能编辑；
 - **没有版本历史**；误删/覆盖依赖回收站、备份或外部工具；
 - **没有移动端**、多人协作、评论或权限系统；
 - **不是完整的双链笔记工具**：提示块、块引用、数据库视图、白板、数学公式等不支持；

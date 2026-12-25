@@ -207,25 +207,27 @@ func (a *app) settingsModal(c *ui.Context) {
 
 				// The sync status stays outside the scrolling part, where it
 				// is read without scrolling to the bottom of the form.
-				if a.settingsSection == settingsSync && a.cfg.Sync.Enabled {
+				if a.settingsSection == settingsSync && a.cfg.Sync.AnyEnabled() {
 					a.syncStatus(c)
 				}
 
-				msg, isErr := a.syncNote.get()
-				if !isErr && a.syncJob != nil {
-					if st := a.syncJob.engine.Status(); st.LastErr != "" {
-						msg, isErr = "同步失败："+st.LastErr, true
+				if a.settingsSection == settingsSync {
+					provider := a.syncTabProvider()
+					msg, isErr := a.syncNoteFor(provider).get()
+					if !isErr {
+						if job := a.syncJobFor(provider); job != nil {
+							if st := job.engine.Status(); st.LastErr != "" {
+								msg, isErr = "同步失败："+st.LastErr, true
+							}
+						}
 					}
-				}
-				if !a.cfg.Sync.Enabled {
-					msg = ""
-				}
-				if msg != "" {
-					color := t.TextMuted
-					if isErr {
-						color = t.Danger
+					if msg != "" {
+						color := t.TextMuted
+						if isErr {
+							color = t.Danger
+						}
+						ui.Text(c, msg).FontSize(12).TextColor(color)
 					}
-					ui.Text(c, msg).FontSize(12).TextColor(color)
 				}
 
 				ui.Box(c).Height(1).Background(t.Border)
@@ -235,8 +237,11 @@ func (a *app) settingsModal(c *ui.Context) {
 					}
 					ui.Box(c).Grow(1)
 					if ui.PrimaryButton(c, "完成").Clicked() {
-						if err := a.applySyncSettings(); err != nil {
-							a.syncNote.set(err.Error(), true)
+						if a.syncRestoring.Load() {
+							a.setSyncNotes("正在从远端恢复，请稍候…", false)
+							a.update()
+						} else if err := a.applySyncSettings(); err != nil {
+							a.setSyncNotes(err.Error(), true)
 							a.update()
 						} else {
 							a.settingsOpen = false
@@ -472,6 +477,38 @@ func (a *app) pageDisplaySettingsSection(c *ui.Context) {
 				})
 			}
 		})
+
+		// These two belong to the editor itself, not to a document, so
+		// every page uses them and the document page cannot override them.
+		ui.Text(c, "缩进标记").FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(6).Children(func() {
+			choice("显示", a.showIndentMarks(), func() {
+				if err := a.saveIndentMarks(true); err != nil {
+					a.setError(err)
+				}
+			})
+			choice("隐藏", !a.showIndentMarks(), func() {
+				if err := a.saveIndentMarks(false); err != nil {
+					a.setError(err)
+				}
+			})
+		})
+		ui.Text(c, "在编辑模式下，每行行首的每个空格画一条浅色短横线；代码块内不画。").
+			FontSize(12).TextColor(t.TextMuted)
+
+		ui.Text(c, "Tab 宽度").FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(6).Children(func() {
+			for _, size := range []int{2, 4, 8} {
+				size := size
+				choice(fmt.Sprintf("%d 空格", size), a.tabSize() == size, func() {
+					if err := a.saveTabSize(size); err != nil {
+						a.setError(err)
+					}
+				})
+			}
+		})
+		ui.Text(c, "Tab 和 Shift+Tab 一次缩进几个空格，正文里的制表符也按这个宽度显示。").
+			FontSize(12).TextColor(t.TextMuted)
 	})
 }
 

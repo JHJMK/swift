@@ -1,10 +1,19 @@
 import { WidgetType } from "@codemirror/view";
-import type { TableBlock } from "./markdown";
+import {
+  DEFAULT_TABLE_OPTS,
+  TABLE_PALETTE,
+  type TableBlock,
+  type TableOpts,
+} from "./markdown";
+import { SEPARATOR, showContextMenu, type ContextMenuEntry } from "./context-menu";
 
 // A table keeps its cell edits in the DOM until focus leaves the table.
 // These hooks let a window blur or close write them back before the page
 // goes away.
 const tableCommitHooks = new Map<HTMLElement, () => void>();
+const tableSelectionHooks = new Map<HTMLElement, () => void>();
+const tableLayoutHooks = new Map<HTMLElement, () => void>();
+const gutterLayouts = new Map<HTMLElement, () => void>();
 let tableCommitWatching = false;
 
 function watchTableCommit(dom: HTMLElement, commit: () => void): void {
@@ -25,6 +34,8 @@ export interface WidgetContext {
   copy(text: string): void;
   /** copyImage puts the picture itself on the clipboard, not its path. */
   copyImage(src: string, ref: string): void;
+  /** imageMenu opens the picture's own menu: copy it, or size it. */
+  imageMenu(x: number, y: number, pos: number, src: string, ref: string): void;
   /** remeasure tells the editor a widget changed height, as a picture
    * loading does, so the text below it stays in step with the caret. */
   remeasure(): void;
@@ -35,6 +46,8 @@ export interface WidgetContext {
   enter(pos: number): void;
   /** commitTable rewrites a table's Markdown after its cells are edited. */
   commitTable(pos: number, table: TableBlock): void;
+  /** deleteTable removes the whole table block. */
+  deleteTable(pos: number, table: TableBlock): void;
   /** focusEditor returns the keyboard to the text after a table edit. */
   focusEditor(): void;
 }
@@ -150,18 +163,21 @@ export class ListMarkerWidget extends WidgetType {
   }
 
   /** edit turns the number into a field; Enter renumbers this item and
-   * the ordered items after it at the same indentation. */
+   * the ordered items after it at the same indentation. A lettered list
+   * takes a letter, and counts it as its place in the alphabet. */
   private edit(marker: HTMLElement): void {
     if (marker.querySelector("input")) return;
     const original = this.text;
-    const value = Number.parseInt(original, 10) || 1;
+    const label = original.replace(/[.)]$/, "");
+    const alpha = /^[a-z]$/.test(label);
+    const value = alpha ? label : String(Number.parseInt(label, 10) || 1);
     const input = document.createElement("input");
     input.type = "text";
-    input.inputMode = "numeric";
-    input.pattern = "[0-9]*";
-    input.value = String(value);
+    input.inputMode = alpha ? "text" : "numeric";
+    input.pattern = alpha ? "[a-zA-Z]" : "[0-9]*";
+    input.value = value;
     input.className = "swift-list-number-input";
-    input.style.width = `${Math.max(1.5, String(value).length + 0.5)}ch`;
+    input.style.width = `${Math.max(1.5, value.length + 0.5)}ch`;
     input.setAttribute("aria-label", "列表编号");
     marker.textContent = "";
     marker.classList.add("is-editing");
@@ -180,13 +196,17 @@ export class ListMarkerWidget extends WidgetType {
     const finish = (apply: boolean) => {
       if (done) return;
       done = true;
-      const next = Number.parseInt(input.value, 10);
       marker.classList.remove("is-editing");
+      const typed = input.value.trim().toLowerCase();
+      const next = alpha
+        ? (typed.length === 1 && typed >= "a" && typed <= "z" ? typed.charCodeAt(0) - 96 : 0)
+        : Number.parseInt(typed, 10);
+      const shown = alpha && next > 0 ? String.fromCharCode(96 + ((next - 1) % 26) + 1) : next;
       if (!apply || !Number.isFinite(next) || next < 1) {
         restore();
         return;
       }
-      marker.textContent = `${next}${original.endsWith(")") ? ")" : "."}`;
+      marker.textContent = `${shown}${original.endsWith(")") ? ")" : "."}`;
       this.ctx.renumberList(this.pos, Math.min(999999999, Math.trunc(next)));
     };
     input.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -303,13 +323,15 @@ export class ImageWidget extends WidgetType {
     readonly ctx: WidgetContext,
     /** The indentation of a block image's line, kept as its offset. */
     readonly indent = "",
+    /** width is `300` for 300 pixels or `50%` of the page; "" is natural. */
+    readonly width = "",
   ) {
     super();
   }
 
   eq(other: ImageWidget): boolean {
     return other.src === this.src && other.alt === this.alt && other.block === this.block &&
-      other.ref === this.ref && other.indent === this.indent;
+      other.ref === this.ref && other.indent === this.indent && other.width === this.width;
   }
 
   toDOM(): HTMLElement {
@@ -322,6 +344,9 @@ export class ImageWidget extends WidgetType {
     const img = el("img", "swift-image-el");
     img.alt = this.alt;
     img.loading = "lazy";
+    if (this.width) {
+      img.style.width = /%$/.test(this.width) ? this.width : `${this.width}px`;
+    }
     img.title = this.alt ? `${this.alt}（点击编辑）` : "点击编辑图片";
     // Vault pictures come from the app's asset scheme, another origin.
     // Ask for them in CORS mode (MyGo serves the headers) so a copy can
@@ -344,12 +369,12 @@ export class ImageWidget extends WidgetType {
       e.stopPropagation();
       this.ctx.enter(this.pos);
     });
-    // A right click copies the picture itself, rather than the menu the
-    // web view would show with its address.
+    // A right click opens the picture's own menu, which copies the
+    // picture itself and sets how wide it draws.
     wrap.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.ctx.copyImage(this.src, this.ref);
+      this.ctx.imageMenu(e.clientX, e.clientY, this.pos, this.src, this.ref);
     });
     // Attach the listeners before the source, so a cached picture that is
     // complete at once still triggers a measure.
@@ -423,6 +448,7 @@ export class TableWidget extends WidgetType {
 
   toDOM(): HTMLElement {
     const wrap = el("div", "swift-table-wrap");
+    wrap.dataset.tableLine = String(this.table.fromLine);
     const tableEl = el("table", "swift-table");
     const cells: Array<{ cell: HTMLTableCellElement; row: number; col: number }> = [];
     let dirty = false;
@@ -436,6 +462,8 @@ export class TableWidget extends WidgetType {
     let commitTimer = 0;
     let width = Math.max(this.table.header.length, this.table.align.length);
     for (const row of this.table.rows) width = Math.max(width, row.length);
+    const widths = this.table.widths ?? [];
+    const heights = this.table.heights ?? [];
 
     const valueAt = (row: number, col: number) =>
       row < 0 ? (this.table.header[col] ?? "") : (this.table.rows[row]?.[col] ?? "");
@@ -451,7 +479,15 @@ export class TableWidget extends WidgetType {
     };
 
     const renderCell = (cell: HTMLTableCellElement, row: number, col: number) => {
-      cell.innerHTML = inlineHtml(valueAt(row, col));
+      // Keep the cell's controls (chevron, resize edges) out of the body
+      // span so re-rendering the text after an edit does not remove them.
+      let body = cell.querySelector<HTMLElement>(".swift-table-cell-body");
+      if (!body) {
+        body = document.createElement("span");
+        body.className = "swift-table-cell-body";
+        cell.insertBefore(body, cell.firstChild);
+      }
+      body.innerHTML = inlineHtml(valueAt(row, col));
     };
 
     const commit = () => {
@@ -541,89 +577,528 @@ export class TableWidget extends WidgetType {
       input.setSelectionRange(input.value.length, input.value.length);
     };
 
+    // Clone before a structural change: the rendered widget compares its
+    // table by value, and mutating this one would make the replacement
+    // look equal and reuse the old columns.
+    const copyTable = (): TableBlock => ({
+      ...this.table,
+      header: [...this.table.header],
+      align: [...this.table.align],
+      rows: this.table.rows.map((row) => [...row]),
+      widths: [...widths],
+      heights: [...heights],
+    });
+
+    const removeRow = (row: number) => {
+      if (row < 0 || row >= this.table.rows.length) return;
+      const next = copyTable();
+      next.rows.splice(row, 1);
+      next.heights?.splice(row + 1, 1);
+      this.ctx.commitTable(this.pos, next);
+      this.ctx.remeasure();
+    };
+
+    const removeColumn = (col: number) => {
+      let columns = Math.max(this.table.header.length, this.table.align.length);
+      for (const r of this.table.rows) columns = Math.max(columns, r.length);
+      if (columns <= 1 || col < 0 || col >= columns) return;
+      const next = copyTable();
+      next.header.splice(col, 1);
+      next.align.splice(col, 1);
+      for (const r of next.rows) r.splice(col, 1);
+      next.widths?.splice(col, 1);
+      this.ctx.commitTable(this.pos, next);
+      this.ctx.remeasure();
+    };
+
+    const opts = (): TableOpts => this.table.opts ?? DEFAULT_TABLE_OPTS;
+    const bgFor = (row: number, col: number): string =>
+      this.table.bg?.[row + 1]?.[col] ?? "";
+
+    const insertRow = (at: number) => {
+      const next = copyTable();
+      const rowWidth = Math.max(next.header.length, next.align.length);
+      next.rows.splice(at, 0, Array.from({ length: rowWidth }, () => ""));
+      next.heights?.splice(at + 1, 0, 0);
+      next.bg?.splice(at + 1, 0, []);
+      this.ctx.commitTable(this.pos, next);
+      this.ctx.remeasure();
+    };
+    const insertColumn = (at: number) => {
+      const next = copyTable();
+      next.header.splice(at, 0, "");
+      next.align.splice(at, 0, "default");
+      for (const r of next.rows) r.splice(at, 0, "");
+      next.widths?.splice(at, 0, 0);
+      for (const r of next.bg ?? []) r.splice(at, 0, "");
+      this.ctx.commitTable(this.pos, next);
+      this.ctx.remeasure();
+    };
+    const setOpt = (key: keyof TableOpts, value: boolean) => {
+      const next = copyTable();
+      next.opts = { ...opts(), [key]: value };
+      this.ctx.commitTable(this.pos, next);
+      this.ctx.remeasure();
+    };
+    const setBg = (row: number, col: number, value: string) => {
+      const next = copyTable();
+      const rows = next.rows.length + 1;
+      const cols = Math.max(next.header.length, next.align.length);
+      const bg = Array.from({ length: rows }, (_, r) =>
+        Array.from({ length: cols }, (_, c) => next.bg?.[r]?.[c] ?? ""),
+      );
+      bg[row + 1][col] = value;
+      next.bg = bg;
+      this.ctx.commitTable(this.pos, next);
+      this.ctx.remeasure();
+    };
+    const resetBg = () => {
+      const next = copyTable();
+      next.bg = [];
+      this.ctx.commitTable(this.pos, next);
+      this.ctx.remeasure();
+    };
+
+    /** cellMenuEntries is the cell's ⌄ menu, as ONES shows it. */
+    const cellMenuEntries = (row: number, col: number): ContextMenuEntry[] => {
+      const o = opts();
+      return [
+        {
+          label: "单元格背景色",
+          swatch: bgFor(row, col),
+          children: [
+            {
+              palette: true,
+              colors: TABLE_PALETTE,
+              current: bgFor(row, col),
+              pick: (v) => setBg(row, col, v),
+              reset: resetBg,
+            },
+          ],
+        },
+        // Markdown tables cannot merge or split cells; show them greyed,
+        // as ONES does when they do not apply.
+        { label: "合并单元格", disabled: true },
+        { label: "拆分单元格", disabled: true },
+        SEPARATOR,
+        { label: "删除所选行", disabled: row < 0, run: () => removeRow(row) },
+        { label: "删除所选列", run: () => removeColumn(col) },
+        SEPARATOR,
+        {
+          label: "表格设置",
+          children: [
+            { label: "行标题", checked: o.headerRow, run: () => setOpt("headerRow", !o.headerRow) },
+            { label: "列标题", checked: o.headerCol, run: () => setOpt("headerCol", !o.headerCol) },
+            { label: "条纹样式", checked: o.stripes, run: () => setOpt("stripes", !o.stripes) },
+            { label: "隐藏表格线", checked: o.hideLines, run: () => setOpt("hideLines", !o.hideLines) },
+            { label: "显示图表", disabled: true },
+          ],
+        },
+      ];
+    };
+    const rowMenuEntries = (row: number): ContextMenuEntry[] => [
+      { label: "上方插入行", disabled: row < 0, run: () => insertRow(row) },
+      { label: "下方插入行", run: () => insertRow(row + 1) },
+      SEPARATOR,
+      { label: "删除所选行", disabled: row < 0, run: () => removeRow(row) },
+    ];
+    const colMenuEntries = (col: number): ContextMenuEntry[] => [
+      { label: "左侧插入列", run: () => insertColumn(col) },
+      { label: "右侧插入列", run: () => insertColumn(col + 1) },
+      SEPARATOR,
+      { label: "删除所选列", run: () => removeColumn(col) },
+    ];
+
+    // A drag across cells selects them as a block; a click (no drag) opens
+    // the cell for editing as before.
+    let selection: { r1: number; c1: number; r2: number; c2: number } | null = null;
+
+    const paintSelection = () => {
+      for (const { cell, row, col } of cells) {
+        const on =
+          selection !== null &&
+          row >= selection.r1 &&
+          row <= selection.r2 &&
+          col >= selection.c1 &&
+          col <= selection.c2;
+        cell.classList.toggle("swift-table-cell-selected", on);
+      }
+    };
+
+    const selectedText = () => {
+      if (!selection) return "";
+      const lines: string[] = [];
+      for (let r = selection.r1; r <= selection.r2; r++) {
+        const parts: string[] = [];
+        for (let c = selection.c1; c <= selection.c2; c++) parts.push(valueAt(r, c));
+        lines.push(parts.join("\t"));
+      }
+      return lines.join("\n");
+    };
+
+    function copySelection(event: ClipboardEvent) {
+      if (!selection || !event.clipboardData) return;
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", selectedText());
+    }
+
+    const clearSelection = () => {
+      if (selection === null) return;
+      selection = null;
+      paintSelection();
+      document.removeEventListener("copy", copySelection, true);
+    };
+
+    const selectCells = (r1: number, c1: number, r2: number, c2: number) => {
+      selection = {
+        r1: Math.min(r1, r2),
+        c1: Math.min(c1, c2),
+        r2: Math.max(r1, r2),
+        c2: Math.max(c1, c2),
+      };
+      paintSelection();
+      document.addEventListener("copy", copySelection, true);
+    };
+
+    const startCellSelect = (
+      cell: HTMLTableCellElement,
+      row: number,
+      col: number,
+      event: MouseEvent,
+    ) => {
+      clearSelection();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let dragging = false;
+      const move = (ev: MouseEvent) => {
+        if (!dragging && Math.abs(ev.clientX - startX) < 4 && Math.abs(ev.clientY - startY) < 4) return;
+        dragging = true;
+        const under = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+        const over = under?.closest<HTMLElement>("[data-table-col]");
+        if (!over || !wrap.contains(over)) return;
+        selectCells(row, col, Number(over.dataset.tableRow), Number(over.dataset.tableCol));
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+        if (!dragging) {
+          clearSelection();
+          openEditor(cell, row, col);
+        }
+      };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    };
+
+    /** beginResize starts dragging a cell's right (column width) or bottom
+     * (row height) edge. */
+    const beginResize = (event: MouseEvent, kind: "col" | "row", row: number, col: number) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const start = kind === "col" ? event.clientX : event.clientY;
+      const head = cells.find((c) => c.row === -1 && c.col === col)?.cell;
+      let startSize = Math.round(
+        kind === "col"
+          ? (head?.getBoundingClientRect().width ?? 0)
+          : (row < 0 ? headRow : (tbody.children[row] as HTMLElement)).getBoundingClientRect().height,
+      );
+      let size = startSize;
+      // Every column is snapshotted before the drag, so dragging one
+      // divider changes only that column and the others keep their width.
+      const columnSizes = Array.from({ length: width }, (_, c) =>
+        Math.round(
+          cells.find((x) => x.row === -1 && x.col === c)?.cell.getBoundingClientRect().width ?? 0,
+        ),
+      );
+      let colEls = Array.from(tableEl.querySelectorAll<HTMLTableColElement>("col"));
+      // Columns are laid out as shares of the table width, so the table
+      // always fits its container (a small screen scales every column
+      // down together) while keeping the proportions the drag sets.
+      const normalizeCols = () => {
+        const total = columnSizes.reduce((a, b) => a + b, 0);
+        if (total <= 0) return;
+        tableEl.style.tableLayout = "fixed";
+        tableEl.style.width = "100%";
+        colEls.forEach((c, i) => {
+          c.style.width = `${((columnSizes[i] ?? 0) / total) * 100}%`;
+        });
+      };
+      const ensureCols = () => {
+        if (colEls.length === width) return;
+        const group = document.createElement("colgroup");
+        for (let c = 0; c < width; c++) {
+          const element = document.createElement("col");
+          group.appendChild(element);
+        }
+        tableEl.insertBefore(group, tableEl.firstChild);
+        colEls = Array.from(group.querySelectorAll<HTMLTableColElement>("col"));
+        normalizeCols();
+      };
+      let frame = 0;
+      let pointerX = event.clientX;
+      let pointerY = event.clientY;
+      const apply = () => {
+        frame = 0;
+        const delta = (kind === "col" ? pointerX : pointerY) - start;
+        size = Math.min(2000, Math.max(kind === "col" ? 40 : 24, Math.round(startSize + delta)));
+        if (kind === "col") {
+          ensureCols();
+          columnSizes[col] = size;
+          normalizeCols();
+        } else {
+          const tr = row < 0 ? headRow : (tbody.children[row] as HTMLElement);
+          tr.style.height = `${size}px`;
+        }
+        gutterLayouts.get(wrap)?.();
+      };
+      const move = (ev: MouseEvent) => {
+        pointerX = ev.clientX;
+        pointerY = ev.clientY;
+        // One style change per frame: applying every mousemove made the
+        // page lay the table out as fast as the mouse reported.
+        if (frame === 0) frame = window.requestAnimationFrame(apply);
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+        document.body.classList.remove("swift-table-resizing");
+        if (frame) {
+          window.cancelAnimationFrame(frame);
+          frame = 0;
+          apply();
+        }
+        // A click on the divider without dragging leaves the width alone.
+        if (size === startSize) return;
+        const next = copyTable();
+        if (kind === "col") {
+          next.widths = columnSizes;
+        } else {
+          const nextHeights = [...(next.heights ?? [])];
+          while (nextHeights.length < this.table.rows.length + 1) nextHeights.push(0);
+          nextHeights[row + 1] = size;
+          next.heights = nextHeights;
+        }
+        this.ctx.commitTable(this.pos, next);
+        this.ctx.remeasure();
+      };
+      document.body.classList.add("swift-table-resizing");
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    };
+
     const makeCell = (tag: "th" | "td", row: number, col: number) => {
       const cell = el(tag);
+      cell.dataset.tableRow = String(row);
+      cell.dataset.tableCol = String(col);
       renderCell(cell, row, col);
       const align = this.table.align[col];
       if (align && align !== "default") cell.style.textAlign = align;
+      const bg = bgFor(row, col);
+      if (bg) cell.style.background = bg;
+      if (opts().headerCol && col === 0) cell.classList.add("swift-table-colhead");
       cells.push({ cell, row, col });
       if (this.editable) {
         cell.addEventListener("mousedown", (e) => {
           if (e.button !== 0 || e.target instanceof HTMLInputElement) return;
           e.preventDefault();
           e.stopPropagation();
-          openEditor(cell, row, col);
+          startCellSelect(cell, row, col, e);
         });
+        const colHandle = el("div", "swift-table-resize swift-table-resize-col");
+        colHandle.addEventListener("mousedown", (e) => beginResize(e, "col", row, col));
+        cell.appendChild(colHandle);
+        const rowHandle = el("div", "swift-table-resize swift-table-resize-row");
+        rowHandle.addEventListener("mousedown", (e) => beginResize(e, "row", row, col));
+        cell.appendChild(rowHandle);
+        // The ⌄ at the cell's right opens its menu, as ONES does.
+        const chevron = el("button", "swift-table-chevron");
+        chevron.type = "button";
+        chevron.title = "单元格菜单";
+        chevron.setAttribute("aria-label", "单元格菜单");
+        chevron.innerHTML =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+        chevron.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        chevron.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const r = chevron.getBoundingClientRect();
+          showContextMenu(r.left, r.bottom + 4, cellMenuEntries(row, col));
+        });
+        cell.appendChild(chevron);
       }
       return cell;
     };
 
+    if (widths.some((w) => w > 0)) {
+      const colgroup = document.createElement("colgroup");
+      const total = Array.from({ length: width }, (_, col) => widths[col] ?? 0).reduce((a, b) => a + b, 0);
+      const allSet = Array.from({ length: width }, (_, col) => widths[col] ?? 0).every((w) => w > 0);
+      for (let col = 0; col < width; col++) {
+        const column = document.createElement("col");
+        const w = widths[col] ?? 0;
+        // With every column sized, use shares of the table width so the
+        // table fits a narrow page instead of overflowing it.
+        if (allSet && total > 0) column.style.width = `${(w / total) * 100}%`;
+        else if (w > 0) column.style.width = `${w}px`;
+        colgroup.appendChild(column);
+      }
+      tableEl.appendChild(colgroup);
+      if (allSet) {
+        tableEl.style.tableLayout = "fixed";
+        tableEl.style.width = "100%";
+      }
+    }
     const thead = el("thead");
     const headRow = el("tr");
+    if ((heights[0] ?? 0) > 0) headRow.style.height = `${heights[0]}px`;
     for (let col = 0; col < width; col++) headRow.appendChild(makeCell("th", -1, col));
     thead.appendChild(headRow);
     tableEl.appendChild(thead);
     const tbody = el("tbody");
     this.table.rows.forEach((_, row) => {
       const tr = el("tr");
+      const h = heights[row + 1] ?? 0;
+      if (h > 0) tr.style.height = `${h}px`;
       for (let col = 0; col < width; col++) tr.appendChild(makeCell("td", row, col));
       tbody.appendChild(tr);
     });
     tableEl.appendChild(tbody);
     wrap.classList.toggle("swift-table-editable", this.editable);
+    const o = opts();
+    tableEl.classList.toggle("swift-table-no-hr", !o.headerRow);
+    tableEl.classList.toggle("swift-table-hc", o.headerCol);
+    tableEl.classList.toggle("swift-table-no-st", !o.stripes);
+    tableEl.classList.toggle("swift-table-hl", o.hideLines);
     wrap.appendChild(tableEl);
     wrap.addEventListener("mousedown", (e) => e.stopPropagation());
     if (this.editable) {
-      // Clone before a structural change: the rendered widget compares its
-      // table by value, and mutating this one would make the replacement
-      // look equal and reuse the old columns.
-      const copyTable = (): TableBlock => ({
-        ...this.table,
-        header: [...this.table.header],
-        align: [...this.table.align],
-        rows: this.table.rows.map((row) => [...row]),
-      });
-      const addRow = el("button", "swift-table-plus swift-table-plus-row", "+");
-      addRow.type = "button";
-      addRow.title = "插入行";
-      addRow.setAttribute("aria-label", "插入行");
-      addRow.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      addRow.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        let rowWidth = Math.max(this.table.header.length, this.table.align.length);
-        for (const row of this.table.rows) rowWidth = Math.max(rowWidth, row.length);
-        const next = copyTable();
-        next.rows.push(Array.from({ length: rowWidth }, () => ""));
-        this.ctx.commitTable(this.pos, next);
-        this.ctx.remeasure();
-      });
-      wrap.appendChild(addRow);
+      // ONES-style gutters: a column handle strip above the table and a
+      // row handle strip to its left, with drag grips on the borders.
+      const colGutter = el("div", "swift-table-gutter swift-table-colgutter");
+      const rowGutter = el("div", "swift-table-gutter swift-table-rowgutter");
+      const colSegs: HTMLButtonElement[] = [];
+      const colGrips: HTMLElement[] = [];
+      const rowSegs: HTMLButtonElement[] = [];
+      const rowGrips: HTMLElement[] = [];
+      for (let col = 0; col < width; col++) {
+        const seg = el("button", "swift-table-handle swift-table-colhandle");
+        seg.type = "button";
+        seg.title = "列操作";
+        seg.setAttribute("aria-label", "列操作");
+        seg.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        seg.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          selectCells(-1, col, this.table.rows.length - 1, col);
+          const r = seg.getBoundingClientRect();
+          showContextMenu(r.left, r.bottom + 4, colMenuEntries(col));
+        });
+        colGutter.appendChild(seg);
+        colSegs.push(seg);
+        if (col > 0) {
+          const grip = el("div", "swift-table-grip swift-table-colgrip");
+          grip.addEventListener("mousedown", (e) => beginResize(e, "col", -1, col - 1));
+          colGutter.appendChild(grip);
+          colGrips.push(grip);
+        }
+      }
+      for (let row = -1; row < this.table.rows.length; row++) {
+        const seg = el("button", "swift-table-handle swift-table-rowhandle");
+        seg.type = "button";
+        seg.title = "行操作";
+        seg.setAttribute("aria-label", "行操作");
+        seg.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        seg.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          selectCells(row, 0, row, width - 1);
+          const r = seg.getBoundingClientRect();
+          showContextMenu(r.right + 4, r.top, rowMenuEntries(row));
+        });
+        rowGutter.appendChild(seg);
+        rowSegs.push(seg);
+        if (row > -1) {
+          const grip = el("div", "swift-table-grip swift-table-rowgrip");
+          grip.addEventListener("mousedown", (e) => beginResize(e, "row", row - 1, 0));
+          rowGutter.appendChild(grip);
+          rowGrips.push(grip);
+        }
+      }
+      wrap.appendChild(colGutter);
+      wrap.appendChild(rowGutter);
 
-      const addColumn = el("button", "swift-table-plus swift-table-plus-column", "+");
-      addColumn.type = "button";
-      addColumn.title = "插入列";
-      addColumn.setAttribute("aria-label", "插入列");
-      addColumn.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      addColumn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const next = copyTable();
-        next.header.push("");
-        next.align.push("default");
-        for (const row of next.rows) row.push("");
-        this.ctx.commitTable(this.pos, next);
-        this.ctx.remeasure();
-      });
-      wrap.appendChild(addColumn);
+      const layoutGutters = () => {
+        // Measure against the table's own box: offsetLeft of a cell is
+        // relative to a different ancestor and misplaces the handles.
+        const base = tableEl.getBoundingClientRect();
+        const strip = 6;
+        const gap = 4;
+        const inset = 4;
+        const grip = 12;
+        colGutter.style.left = `${tableEl.offsetLeft}px`;
+        colGutter.style.top = `${tableEl.offsetTop - strip - gap}px`;
+        colGutter.style.width = `${tableEl.offsetWidth}px`;
+        rowGutter.style.left = `${tableEl.offsetLeft - strip - gap}px`;
+        rowGutter.style.top = `${tableEl.offsetTop}px`;
+        rowGutter.style.height = `${tableEl.offsetHeight}px`;
+        const headCells = Array.from(thead.querySelectorAll<HTMLElement>("th"));
+        headCells.forEach((c, i) => {
+          const seg = colSegs[i];
+          if (!seg) return;
+          const r = c.getBoundingClientRect();
+          seg.style.left = `${r.left - base.left + inset}px`;
+          seg.style.width = `${Math.max(0, r.width - inset * 2)}px`;
+        });
+        colGrips.forEach((g, i) => {
+          const c = headCells[i + 1];
+          if (!c) return;
+          g.style.left = `${c.getBoundingClientRect().left - base.left - grip / 2}px`;
+        });
+        const rows = [headRow, ...Array.from(tbody.querySelectorAll<HTMLElement>("tr"))];
+        rows.forEach((r, i) => {
+          const seg = rowSegs[i];
+          if (!seg) return;
+          const b = r.getBoundingClientRect();
+          seg.style.top = `${b.top - base.top + inset}px`;
+          seg.style.height = `${Math.max(0, b.height - inset * 2)}px`;
+        });
+        rowGrips.forEach((g, i) => {
+          const r = rows[i + 1];
+          if (!r) return;
+          g.style.top = `${r.getBoundingClientRect().top - base.top - grip / 2}px`;
+        });
+      };
+      window.requestAnimationFrame(layoutGutters);
+      // The table reflows after mount (fonts, column resize, pane width),
+      // so re-measure the handles whenever its box changes, not just on
+      // window resize.
+      const ro = new ResizeObserver(() => layoutGutters());
+      ro.observe(tableEl);
+      tableLayoutHooks.set(wrap, () => ro.disconnect());
+      gutterLayouts.set(wrap, layoutGutters);
     }
     if (this.editable) {
+      const clearOutside = (event: MouseEvent) => {
+        if (selection === null) return;
+        const target = event.target as Node | null;
+        if (target && wrap.contains(target)) return;
+        clearSelection();
+      };
+      document.addEventListener("mousedown", clearOutside, true);
+      tableSelectionHooks.set(wrap, () => {
+        document.removeEventListener("mousedown", clearOutside, true);
+        clearSelection();
+      });
       watchTableCommit(wrap, commit);
       wrap.addEventListener("focusout", (e) => {
         const next = e.relatedTarget as Node | null;
@@ -639,6 +1114,11 @@ export class TableWidget extends WidgetType {
 
   destroy(dom: HTMLElement): void {
     tableCommitHooks.delete(dom);
+    tableSelectionHooks.get(dom)?.();
+    tableSelectionHooks.delete(dom);
+    tableLayoutHooks.get(dom)?.();
+    tableLayoutHooks.delete(dom);
+    gutterLayouts.delete(dom);
   }
 
   ignoreEvent(): boolean {

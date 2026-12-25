@@ -14,7 +14,7 @@ import (
 
 // countingStore records what the engine asked the remote to do.
 type countingStore struct {
-	Store
+	FS
 	mu      sync.Mutex
 	puts    []string
 	deletes []string
@@ -24,14 +24,14 @@ func (s *countingStore) PutFile(ctx context.Context, rel, path string) error {
 	s.mu.Lock()
 	s.puts = append(s.puts, rel)
 	s.mu.Unlock()
-	return s.Store.PutFile(ctx, rel, path)
+	return s.FS.PutFile(ctx, rel, path)
 }
 
 func (s *countingStore) Delete(ctx context.Context, rel string) error {
 	s.mu.Lock()
 	s.deletes = append(s.deletes, rel)
 	s.mu.Unlock()
-	return s.Store.Delete(ctx, rel)
+	return s.FS.Delete(ctx, rel)
 }
 
 func (s *countingStore) counts() (puts, deletes int) {
@@ -78,10 +78,10 @@ func newEngineForTest(t *testing.T, vault, mirror string, held *[]string) (*Engi
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &countingStore{Store: dir}
+	store := &countingStore{FS: dir}
 	opts := Options{
-		Root:  vault,
-		Store: store,
+		Root: vault,
+		FS:   store,
 		HeldPrefixes: func() ([]string, error) {
 			if held == nil {
 				return nil, nil
@@ -280,7 +280,7 @@ func TestEngineNewTargetUploadsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := NewEngine(Options{Root: vault, Store: dir, StatePath: state})
+	first, err := NewEngine(Options{Root: vault, FS: dir, StatePath: state})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestEngineNewTargetUploadsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := NewEngine(Options{Root: vault, Store: otherDir, StatePath: state})
+	second, err := NewEngine(Options{Root: vault, FS: otherDir, StatePath: state})
 	if err != nil {
 		t.Fatal(err)
 	}

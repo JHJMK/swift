@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseOrderedLine, renumberOrderedFrom } from "../src/lists.ts";
+import { alphaLabel, orderedLabel, parseOrderedLine, renumberOrderedFrom } from "../src/lists.ts";
 
 test("renumbers an item and the items after it", () => {
   assert.deepEqual(
@@ -29,6 +29,7 @@ test("parses indentation and content", () => {
   assert.deepEqual(parseOrderedLine("  12. hello"), {
     indent: "  ",
     number: 12,
+    style: "decimal",
     delimiter: ".",
     gap: " ",
     content: "hello",
@@ -57,4 +58,23 @@ test("blank lines stay blank when a selection gets a block kind", () => {
     transformBlockLines(["第一行", "", "第二行"], "bullet"),
     ["- 第一行", "", "- 第二行"],
   );
+});
+
+test("reads a lettered item as an ordered one", () => {
+  assert.deepEqual(parseOrderedLine("  b. 第二项"), {
+    indent: "  ",
+    number: 2,
+    style: "alpha",
+    delimiter: ".",
+    gap: " ",
+    content: "第二项",
+  });
+});
+
+test("renumbers a lettered list in letters", () => {
+  const lines = ["a. one", "b. two", "c. three"];
+  assert.deepEqual(renumberOrderedFrom(lines, 0, 3), ["c. one", "d. two", "e. three"]);
+  assert.deepEqual(orderedLabel(27, "alpha"), "a");
+  assert.equal(alphaLabel(1), "a");
+  assert.equal(alphaLabel(26), "z");
 });

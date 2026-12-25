@@ -1,6 +1,6 @@
 import "./obsidian.css";
 
-import { EditorState, Compartment, Prec } from "@codemirror/state";
+import { EditorState, Compartment, Prec, StateEffect, type Extension } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -10,6 +10,7 @@ import {
   placeholder,
   rectangularSelection,
   crosshairCursor,
+  type ViewUpdate,
 } from "@codemirror/view";
 import {
   defaultKeymap,
@@ -23,6 +24,7 @@ import {
   HighlightStyle,
   bracketMatching,
   indentOnInput,
+  indentUnit,
   syntaxHighlighting,
   syntaxTree,
 } from "@codemirror/language";
@@ -30,9 +32,12 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import {
   closeSearchPanel,
+  getSearchQuery,
   openSearchPanel,
   search,
   searchKeymap,
+  searchPanelOpen,
+  type SearchQuery,
 } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import TurndownService from "turndown";
@@ -46,24 +51,32 @@ import {
   fenceAt,
   fencedCodeBlock,
   outlineHeadings,
+  outlineIndexAt,
   parseFences,
+  parseTables,
+  tableMarkdown,
   tableOnly,
+  type TableBlock,
 } from "./markdown";
 import { assetUrl, clipboardFiles, isImageFile } from "./runtime";
 import {
   SEPARATOR,
   closeContextMenu,
+  holdScrollClose,
   showContextMenu,
   type ContextMenuEntry,
 } from "./context-menu";
 import {
+  alphaLabel,
+  parseOrderedLine,
   readBlockLine,
+  renumberOrderedFrom,
   transformBlockLines,
   type BlockKind,
+  type OrderedStyle,
 } from "./lists";
 import {
   attachView,
-  holdCodeFences,
   livePreview,
   refreshPreview,
   reloadMermaid,
@@ -151,7 +164,21 @@ const settings = {
   fontSize: 16,
   lineHeight: 1.75,
   readableLineWidth: false,
+  indentMarks: true,
+  tabSize: 2,
 };
+
+/** clampTabSize keeps Tab width within the range the settings offer. */
+function clampTabSize(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 2;
+  return Math.min(Math.max(Math.round(value), 2), 8);
+}
+
+/** indentExtensions make Tab indent by the settings' number of spaces, and
+ * draw a literal tab that wide, as the app's 文档显示 settings say. */
+function indentExtensions(): Extension[] {
+  return [EditorState.tabSize.of(settings.tabSize), indentUnit.of(" ".repeat(settings.tabSize))];
+}
 
 const bridge: MyGoBridge = window.mygo ?? createMockBridge();
 installDiagnostics(bridge, SERVICE);
@@ -203,6 +230,7 @@ turndown.addRule("table", {
 });
 
 const saveCompartment = new Compartment();
+const indentCompartment = new Compartment();
 
 function copyText(text: string) {
   void (async () => {
@@ -391,6 +419,81 @@ const obsidianHighlightStyle = HighlightStyle.define([
   { tag: t.invalid, color: "#c41f36" },
 ]);
 
+/** alphaListEnter continues a lettered list on Enter, and ends it on an
+ * empty item, as CodeMirror does for a numbered one. */
+function alphaListEnter(view: EditorView): boolean {
+  if (isReadOnly()) return false;
+  const sel = view.state.selection.main;
+  if (!sel.empty || sel.head !== view.state.doc.lineAt(sel.head).to) return false;
+  const line = view.state.doc.lineAt(sel.head);
+  const match = /^(\s*)([a-z])([.)])(\s+)(.*)$/.exec(line.text);
+  if (!match) return false;
+  const content = match[5];
+  // An empty item ends the list: the marker goes and the caret stays.
+  if (content.trim() === "") {
+    view.dispatch({
+      changes: { from: line.from, to: line.to, insert: match[1] },
+      selection: { anchor: line.from + match[1].length },
+    });
+    return true;
+  }
+  const ordinal = match[2].charCodeAt(0) - 96 + 1;
+  const next = alphaLabel(ordinal);
+  const insert = `\n${match[1]}${next}${match[3]} `;
+  view.dispatch({
+    changes: { from: sel.head, insert },
+    selection: { anchor: sel.head + insert.length },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  // The items below now follow the new one.
+  renumberListFrom(line.number + 1, ordinal);
+  return true;
+}
+
+/** tabAtCaret inserts the tab width of spaces at the caret, so the text
+ * after it moves over as in a text field. In a list item Tab still
+ * indents the item (nesting it), and with a selection the default
+ * command indents whole lines. */
+function tabAtCaret(view: EditorView): boolean {
+  if (isReadOnly()) return false;
+  const state = view.state;
+  const sel = state.selection.main;
+  if (!sel.empty) return false;
+  const line = state.doc.lineAt(sel.head);
+  if (!inFencedCode()) {
+    const info = readBlockLine(line.text);
+    if (info.kind === "bullet" || info.kind === "ordered" || info.kind === "task") return false;
+  }
+  view.dispatch(state.replaceSelection(" ".repeat(settings.tabSize)));
+  return true;
+}
+
+/** listEnterAtStart adds a new item of the same kind above a list item
+ * when Enter comes at its start, as Obsidian does. CodeMirror's own
+ * command leaves a blank line there instead, which is not a list item. */
+function listEnterAtStart(view: EditorView): boolean {
+  if (isReadOnly()) return false;
+  const sel = view.state.selection.main;
+  if (!sel.empty) return false;
+  const line = view.state.doc.lineAt(sel.head);
+  const info = readBlockLine(line.text);
+  if (info.kind !== "bullet" && info.kind !== "task") return false;
+  // An empty item is the way out of a list: let the default command drop
+  // its marker instead of adding another empty one.
+  if (info.content.trim() === "") return false;
+  const contentStart = line.from + info.indent.length + info.prefix.length;
+  if (sel.head > contentStart) return false;
+  const insert = `${info.indent}${info.prefix}\n`;
+  view.dispatch({
+    changes: { from: line.from, insert },
+    selection: { anchor: line.from + insert.length - 1 },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
 function makeEditorState(doc: string): EditorState {
   return EditorState.create({
     doc,
@@ -400,12 +503,17 @@ function makeEditorState(doc: string): EditorState {
       drawSelection(),
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
+      // Cmd+click on macOS adds a caret by default, but here it is the
+      // gesture that opens a link, as in Obsidian: clicking plain text
+      // must leave the one caret where the pointer landed. Option+drag
+      // still draws a rectangular selection.
+      EditorView.clickAddsSelectionRange.of(() => false),
       indentOnInput(),
       bracketMatching(),
       rectangularSelection(),
       crosshairCursor(),
       EditorView.lineWrapping,
-      EditorState.tabSize.of(4),
+      indentCompartment.of(indentExtensions()),
       EditorState.phrases.of({
         Find: "查找",
         Replace: "替换",
@@ -439,6 +547,9 @@ function makeEditorState(doc: string): EditorState {
         { key: "Backspace", run: (view) => deleteFencePair(view, false) },
         { key: "Delete", run: (view) => deleteFencePair(view, true) },
         { key: "Enter", run: fenceEnter },
+        { key: "Enter", run: alphaListEnter },
+        { key: "Enter", run: listEnterAtStart },
+        { key: "Tab", run: tabAtCaret },
         { key: "Mod-a", run: selectCodeBlock },
         {
           key: "Shift-Mod-v",
@@ -459,6 +570,10 @@ function makeEditorState(doc: string): EditorState {
         reveal: revealPosition,
         preview: () => previewMode,
         editing: () => !isReadOnly(),
+        indentMarks: () => settings.indentMarks,
+        imageMenu: (x, y, pos, src, ref) => {
+          showContextMenu(x, y, imageMenuEntries(pos, src, ref));
+        },
       }),
       search({ top: true }),
       keymap.of([
@@ -479,7 +594,10 @@ function makeEditorState(doc: string): EditorState {
           syncChanged();
         }
         if (update.selectionSet) {
-          queueOutline();
+          // A caret move does not change the outline's headings; only the
+          // marked heading may change with the scroll, which the scroll
+          // listener syncs. Rebuilding the list re-parsed the whole
+          // document on every click.
           if (!loading) revealCursorSoon();
         }
         if (update.docChanged || update.selectionSet) {
@@ -506,6 +624,7 @@ function makeEditorState(doc: string): EditorState {
           }
         }
         updateSlashMenu(update);
+        updateSearch(update);
       }),
       EditorView.theme(
         {
@@ -538,75 +657,7 @@ function makeEditorState(doc: string): EditorState {
           ".cm-selectionMatch": { backgroundColor: "rgba(138, 92, 246, 0.12)" },
           ".cm-searchMatch": { backgroundColor: "rgba(255, 208, 0, 0.35)" },
           ".cm-searchMatch.cm-searchMatch-selected": {
-            backgroundColor: "rgba(255, 150, 50, 0.5)",
-          },
-          ".cm-panels": {
-            position: "fixed",
-            zIndex: "20",
-            top: "var(--toolbar-height)",
-            right: "12px",
-            left: "auto",
-            backgroundColor: "transparent",
-          },
-          ".cm-panel.cm-search": {
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            gap: "4px",
-            margin: "2px 14px",
-            padding: "6px 8px",
-            backgroundColor: "var(--background-primary)",
-            border: "1px solid var(--background-modifier-border)",
-            borderRadius: "8px",
-            boxShadow: "0 4px 18px rgba(0, 0, 0, 0.12)",
-            fontFamily: "var(--font-interface)",
-            fontSize: "13px",
-            color: "var(--text-normal)",
-          },
-          ".cm-panel.cm-search input": {
-            height: "26px",
-            padding: "2px 7px",
-            border: "1px solid var(--background-modifier-border)",
-            borderRadius: "5px",
-            outline: "none",
-            backgroundColor: "var(--background-primary)",
-            color: "var(--text-normal)",
-            fontSize: "13px",
-            fontFamily: "var(--font-interface)",
-          },
-          ".cm-panel.cm-search input:focus": {
-            borderColor: "var(--interactive-accent)",
-          },
-          ".cm-panel.cm-search button": {
-            height: "26px",
-            minWidth: "26px",
-            padding: "0 6px",
-            border: "0",
-            borderRadius: "5px",
-            background: "transparent",
-            color: "var(--text-muted)",
-            fontFamily: "var(--font-interface)",
-            fontSize: "12px",
-            cursor: "default",
-          },
-          ".cm-panel.cm-search button:hover": {
-            backgroundColor: "var(--background-modifier-hover)",
-            color: "var(--text-normal)",
-          },
-          ".cm-panel.cm-search label": {
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "2px",
-            color: "var(--text-muted)",
-            fontSize: "12px",
-          },
-          ".cm-panel.cm-search br": { display: "none" },
-          ".cm-panel.cm-search [name=close]": {
-            position: "absolute",
-            top: "2px",
-            right: "2px",
-            fontSize: "14px",
-            lineHeight: "14px",
+            backgroundColor: "var(--text-selection)",
           },
           ".cm-tooltip": {
             border: "1px solid var(--background-modifier-border)",
@@ -621,6 +672,99 @@ function makeEditorState(doc: string): EditorState {
   });
 }
 
+/** searchMatches lists every match of a query, up to a cap; null when
+ * there are more than that. */
+type SearchMatch = { from: number; to: number };
+
+function searchMatches(
+  state: EditorState,
+  query: SearchQuery,
+): SearchMatch[] | null {
+  const out: SearchMatch[] = [];
+  const cursor = query.getCursor(state);
+  for (let m = cursor.next(); !m.done; m = cursor.next()) {
+    if (out.length >= 10000) return null;
+    out.push({ from: m.value.from, to: m.value.to });
+  }
+  return out;
+}
+
+// The counter is written on every update, but its matches only change
+// with the document or the query. Keep the last list instead of scanning
+// the whole document again for a selection move.
+let searchCache: { doc: EditorState["doc"]; key: string; matches: SearchMatch[] | null } | null = null;
+
+function searchMatchesCached(state: EditorState, query: SearchQuery): SearchMatch[] | null {
+  const key = `${query.search}\u0000${query.caseSensitive}\u0000${query.regexp}\u0000${query.wholeWord}\u0000${query.literal}`;
+  if (searchCache && searchCache.doc === state.doc && searchCache.key === key) return searchCache.matches;
+  const matches = searchMatches(state, query);
+  searchCache = { doc: state.doc, key, matches };
+  return matches;
+}
+
+/** updateSearch keeps the find bar's counter current and, when the query
+ * changes, selects the first match from the caret so the page shows it
+ * as a selected range rather than just a marked one. */
+function updateSearch(update: ViewUpdate): void {
+  const state = update.state;
+  if (!searchPanelOpen(state)) return;
+  const query = getSearchQuery(state);
+  const before = getSearchQuery(update.startState);
+  const opened = !searchPanelOpen(update.startState);
+  const sameQuery =
+    query.search === before.search &&
+    query.caseSensitive === before.caseSensitive &&
+    query.regexp === before.regexp &&
+    query.wholeWord === before.wholeWord &&
+    query.literal === before.literal;
+  if ((opened || !sameQuery) && query.valid && query.search) {
+    const matches = searchMatchesCached(state, query);
+    if (matches && matches.length > 0) {
+      const pos = state.selection.main.from;
+      const match = matches.find((m) => m.from >= pos) ?? matches[0];
+      const doc = state.doc;
+      queueMicrotask(() => {
+        if (view.state.doc !== doc) return;
+        view.dispatch({
+          selection: { anchor: match.from, head: match.to },
+          effects: EditorView.scrollIntoView(match.from),
+        });
+      });
+    }
+  }
+  updateSearchCount(state);
+}
+
+/** updateSearchCount writes "1/13" — the current match and the total —
+ * into the find panel. */
+function updateSearchCount(state: EditorState): void {
+  const panel = document.querySelector<HTMLElement>(".cm-panel.cm-search");
+  if (!panel) return;
+  let count = panel.querySelector<HTMLElement>(".swift-search-count");
+  if (!count) {
+    count = document.createElement("span");
+    count.className = "swift-search-count";
+    panel.querySelector<HTMLElement>('input[name="search"]')?.after(count);
+  }
+  const query = getSearchQuery(state);
+  if (!query.search || !query.valid) {
+    count.textContent = "";
+    return;
+  }
+  const matches = searchMatchesCached(state, query);
+  if (!matches) {
+    count.textContent = "10000+";
+    return;
+  }
+  if (matches.length === 0) {
+    count.textContent = "无结果";
+    return;
+  }
+  const selection = state.selection.main;
+  const index = matches.findIndex((m) => m.from === selection.from && m.to === selection.to);
+  count.textContent = index >= 0 ? `${index + 1}/${matches.length}` : `–/${matches.length}`;
+}
+
 const view = new EditorView({
   state: makeEditorState(""),
   parent: els.editor,
@@ -633,13 +777,57 @@ attachView(view);
 // of the view instead. The panel's own listeners travel with it.
 const searchPanels = new MutationObserver(() => {
   const panels = els.editor.querySelector<HTMLElement>(".cm-panels");
-  if (!panels || panels.parentElement === document.body) return;
+  if (!panels) return;
+  const panel = panels.querySelector<HTMLElement>(".cm-panel.cm-search");
+  if (panel) arrangeSearchPanel(panel);
+  if (panels.parentElement === document.body) return;
   for (const old of document.querySelectorAll<HTMLElement>("body > .cm-panels")) {
     if (old !== panels) old.remove();
   }
   document.body.appendChild(panels);
   panels.querySelector<HTMLInputElement>('input[name="search"]')?.focus();
 });
+
+/** arrangeSearchPanel lays the find panel out as two rows: the field
+ * with its counter and arrows, then the options. CodeMirror creates all
+ * its parts flat; the row wrappers let the panel read as a small form. */
+function arrangeSearchPanel(panel: HTMLElement): void {
+  if (panel.dataset.arranged === "1") return;
+  panel.dataset.arranged = "1";
+  const field = panel.querySelector<HTMLInputElement>('input[name="search"]');
+  const next = panel.querySelector<HTMLButtonElement>('button[name="next"]');
+  const prev = panel.querySelector<HTMLButtonElement>('button[name="prev"]');
+  const all = panel.querySelector<HTMLButtonElement>('button[name="select"]');
+  const close = panel.querySelector<HTMLButtonElement>('button[name="close"]');
+  if (!field || !next || !prev) return;
+
+  const main = document.createElement("div");
+  main.className = "swift-search-row swift-search-main";
+  main.append(field);
+  const count = panel.querySelector<HTMLElement>(".swift-search-count");
+  if (count) main.append(count);
+
+  const nav = document.createElement("div");
+  nav.className = "swift-search-nav";
+  const chevron = (d: string) =>
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+  prev.innerHTML = chevron("m18 15-6-6-6 6");
+  prev.title = "上一个";
+  next.innerHTML = chevron("m6 9 6 6 6-6");
+  next.title = "下一个";
+  nav.append(prev, next);
+  main.append(nav);
+  if (close) main.append(close);
+
+  const options = document.createElement("div");
+  options.className = "swift-search-row swift-search-options";
+  options.append(...Array.from(panel.querySelectorAll<HTMLElement>("label")));
+  if (all) {
+    all.classList.add("swift-search-all");
+    options.append(all);
+  }
+  panel.append(main, options);
+}
 searchPanels.observe(els.editor, { childList: true, subtree: true });
 
 // The find bar is a page field, so Edit > Paste has to stay available
@@ -681,22 +869,88 @@ document.addEventListener(
   true,
 );
 
-// Keep collapsed fences from moving text under the pointer while selecting.
-// Plain clicks still expand a fence after mouseup.
-let holdingCodeFences = false;
+/** settleAfterReflow scrolls the page so pos keeps the screen height it
+ * had before the layout above it changed, as when a code block's ``` lines
+ * expand under the caret. Without it the line under the pointer moves. */
+function settleAfterReflow(pos: number, before: number) {
+  view.requestMeasure({
+    read(v) {
+      const coords = v.coordsAtPos(pos);
+      return coords ? coords.top - before : 0;
+    },
+    write(delta) {
+      if (Math.abs(delta) < 0.5) return;
+      const before = els.scroller.scrollTop;
+      els.scroller.scrollTop = before + delta;
+      // Only a page that actually scrolled sends the event, and this
+      // scroll is the editor's own: a menu that is already up stays up.
+      if (els.scroller.scrollTop !== before) holdScrollClose();
+    },
+  });
+}
+
+// WebKit selects the newline under a right click, which CodeMirror draws
+// as a whole line highlighted past its end. The caret belongs where the
+// menu opened, so that range is dropped as soon as the browser makes it,
+// before the frame that would draw it: folding it after the click showed
+// the highlight for one frame.
+let contextClickPos: number | null = null;
+// A right click inside an existing selection keeps that selection (so the
+// menu can copy or cut it). When WebKit changes the selection on its own
+// during the click, this is the range the selectionchange listener puts
+// back in place of the click position.
+let contextClickSelection: { anchor: number; head: number } | null = null;
+document.addEventListener("selectionchange", () => {
+  if (contextClickPos === null) return;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return;
+  const pos = contextClickPos;
+  contextClickPos = null;
+  const kept = contextClickSelection;
+  contextClickSelection = null;
+  view.dispatch({ selection: kept ?? { anchor: pos } });
+});
+window.addEventListener(
+  "mouseup",
+  (event) => {
+    if (event.button !== 2) return;
+    const pos = contextClickPos;
+    contextClickPos = null;
+    contextClickSelection = null;
+    if (pos === null) return;
+    const sel = view.state.selection.main;
+    if (sel.from === pos && sel.to === pos + 1) {
+      view.dispatch({ selection: { anchor: pos } });
+    }
+  },
+  true,
+);
+
+// The collapsed ``` lines are part of the code block's padding. A click
+// there enters the code block instead of putting the caret in the fence.
+// Dragging from one still selects, so the mousedown is left to CodeMirror
+// and only a click (the selection is empty when the button is released)
+// moves the caret down into the code.
+let fenceClickPos: number | null = null;
 els.editor.addEventListener(
   "mousedown",
   (event) => {
-    if (event.button !== 0 || previewMode || readOnly) return;
-    const target = event.target as HTMLElement | null;
-    let codeLine = target?.closest<HTMLElement>(".swift-codeblock-line") ?? null;
-    while (codeLine && !codeLine.classList.contains("swift-codeblock-first")) {
-      const previous = codeLine.previousElementSibling;
-      codeLine = previous instanceof HTMLElement ? previous.closest(".swift-codeblock-line") : null;
+    fenceClickPos = null;
+    // A right click is the menu's, which must not move the caret into the
+    // code below the fence.
+    if (event.button !== 0) return;
+    const target = (event.target as HTMLElement | null)?.closest(".swift-fence-spacer");
+    if (!(target instanceof HTMLElement)) return;
+    const isTop = target.classList.contains("swift-fence-top");
+    const sibling = isTop ? target.nextElementSibling : target.previousElementSibling;
+    if (!(sibling instanceof HTMLElement)) return;
+    try {
+      fenceClickPos = isTop
+        ? view.posAtDOM(sibling, 0)
+        : view.posAtDOM(sibling, sibling.textContent?.length ?? 0);
+    } catch {
+      fenceClickPos = null;
     }
-    if (!codeLine?.previousElementSibling?.classList.contains("swift-fence-spacer")) return;
-    holdingCodeFences = true;
-    view.dispatch({ effects: holdCodeFences.of(true) });
   },
   true,
 );
@@ -704,38 +958,13 @@ els.editor.addEventListener(
 window.addEventListener(
   "mouseup",
   () => {
-    if (!holdingCodeFences) return;
-    window.setTimeout(() => {
-      if (!view.state.selection.main.empty) return;
-      holdingCodeFences = false;
-      view.dispatch({ effects: holdCodeFences.of(false) });
-    }, 0);
-  },
-  true,
-);
-
-// The collapsed ``` lines are part of the code block's padding. A click
-// there enters the code block instead of putting the caret in the fence.
-els.editor.addEventListener(
-  "mousedown",
-  (event) => {
-    const target = (event.target as HTMLElement | null)?.closest(".swift-fence-spacer");
-    if (!(target instanceof HTMLElement)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const isTop = target.classList.contains("swift-fence-top");
-    const sibling = isTop ? target.nextElementSibling : target.previousElementSibling;
-    if (sibling instanceof HTMLElement) {
-      let pos = 0;
-      try {
-        pos = isTop
-          ? view.posAtDOM(sibling, 0)
-          : view.posAtDOM(sibling, sibling.textContent?.length ?? 0);
-      } catch {
-        pos = view.state.selection.main.head;
-      }
-      view.dispatch({ selection: { anchor: pos } });
-    }
+    if (fenceClickPos === null) return;
+    const pos = fenceClickPos;
+    fenceClickPos = null;
+    // A drag leaves a selection that starts at the fence: keep it. Only a
+    // click, with nothing selected, enters the code line.
+    if (!view.state.selection.main.empty) return;
+    view.dispatch({ selection: { anchor: pos } });
     view.focus();
   },
   true,
@@ -781,12 +1010,24 @@ function syncChanged() {
     });
 }
 
+/** viewportAnchor is the document position at the top of the page. It is
+ * saved with the scroll offset because block heights are only estimates
+ * in a freshly opened view: restoring the offset alone can land a
+ * screenful away from the text the reader was looking at. */
+function viewportAnchor(): number {
+  const rect = els.scroller.getBoundingClientRect();
+  const y = rect.top + 80;
+  const at = view.posAtCoords({ x: rect.left + 40, y });
+  if (at !== null) return at;
+  return view.lineBlockAtHeight(Math.max(0, y - view.documentTop)).from;
+}
+
 function flushScrollPosition() {
   window.clearTimeout(scrollTimer);
   scrollTimer = 0;
   if (!current || !docId || docId === "note" || loading) return;
   void bridge
-    .call<void>(`${SERVICE}.Scroll`, docId, Math.max(0, els.scroller.scrollTop))
+    .call<void>(`${SERVICE}.Scroll`, docId, Math.max(0, els.scroller.scrollTop), viewportAnchor())
     .catch((err) => console.warn("scroll failed", err));
 }
 
@@ -796,7 +1037,7 @@ function queueScrollPosition() {
   scrollTimer = window.setTimeout(flushScrollPosition, 220);
 }
 
-function restoreDocumentScroll(scrollTop: number) {
+function restoreDocumentScroll(scrollTop: number, anchor = 0) {
   const top = Number.isFinite(scrollTop) && scrollTop > 0 ? scrollTop : 0;
   window.cancelAnimationFrame(scrollRestoreRaf);
   els.scroller.scrollTop = top;
@@ -804,6 +1045,15 @@ function restoreDocumentScroll(scrollTop: number) {
   scrollRestoreRaf = window.requestAnimationFrame(() => {
     scrollRestoreRaf = 0;
     els.scroller.scrollTop = top;
+    if (anchor > 0) {
+      // The offset comes from the last layout, of a view that had
+      // measured its blocks. Scroll the document position that was at
+      // the top of the page back there instead.
+      const pos = Math.min(anchor, view.state.doc.length);
+      view.dispatch({
+        effects: EditorView.scrollIntoView(pos, { y: "start", yMargin: 80 }),
+      });
+    }
   });
 }
 
@@ -899,12 +1149,25 @@ function applySettings(settingsValue: SettingsPayload) {
   settings.fontSize = settingsValue.fontSize > 0 ? settingsValue.fontSize : 16;
   settings.lineHeight = settingsValue.lineHeight > 0 ? settingsValue.lineHeight : 1.5;
   settings.readableLineWidth = settingsValue.readableLineWidth;
+  const tabSize = clampTabSize(settingsValue.tabSize);
+  const tabChanged = tabSize !== settings.tabSize;
+  const marksChanged = settingsValue.indentMarks !== settings.indentMarks;
+  settings.indentMarks = settingsValue.indentMarks;
+  settings.tabSize = tabSize;
   document.documentElement.style.setProperty("--font-text-size", `${settings.fontSize}px`);
   document.documentElement.style.setProperty("--line-height-normal", String(settings.lineHeight));
   els.page.classList.toggle("is-readable-line-width", settings.readableLineWidth);
+  if (typeof view === "undefined") return;
   // A new font size or line height moves every line; measure again so the
   // caret and clicks stay on the text.
-  if (typeof view !== "undefined") view.requestMeasure();
+  view.requestMeasure();
+  // The tab and indent width are part of the state, so replace them there;
+  // the indent marks are drawn by the decorations, which rebuild on
+  // refreshPreview.
+  const effects: StateEffect<unknown>[] = [];
+  if (tabChanged) effects.push(indentCompartment.reconfigure(indentExtensions()));
+  if (marksChanged) effects.push(refreshPreview.of(null));
+  if (effects.length > 0) view.dispatch({ effects });
 }
 
 function clampOutlineWidth(width: number): number {
@@ -935,6 +1198,8 @@ function openDocument(payload: OpenPayload) {
     fontSize: payload.fontSize,
     lineHeight: payload.lineHeight,
     readableLineWidth: payload.readableLineWidth,
+    indentMarks: payload.indentMarks,
+    tabSize: payload.tabSize,
   });
   setTitle(payload.title);
   const modeText = previewMode ? "预览" : payload.readOnly ? "只读" : "已保存";
@@ -943,6 +1208,7 @@ function openDocument(payload: OpenPayload) {
   els.outline.hidden = !payload.outlineOpen;
   els.outlineResizer.hidden = !payload.outlineOpen;
   view.setState(makeEditorState(payload.content));
+  searchCache = null;
   // A page that is only a table opens with the caret on the blank line
   // after it, so the table is shown rendered instead of as the active
   // source block. Clicking the table still enters its source.
@@ -965,7 +1231,7 @@ function openDocument(payload: OpenPayload) {
     view.focus();
     void bridge.call<void>(`${SERVICE}.SetFocused`, !isReadOnly()).catch(() => undefined);
   }
-  restoreDocumentScroll(payload.scrollTop);
+  restoreDocumentScroll(payload.scrollTop, payload.scrollAnchor ?? 0);
   updateCount();
   renderOutline();
   refreshToolbar();
@@ -992,10 +1258,24 @@ async function prefetchMermaid() {
 }
 
 let revealRaf = 0;
+// lastPointerAt is when the page last saw a press, so a caret the reader
+// clicked stays where they clicked it.
+let lastPointerAt = 0;
+els.editor.addEventListener("mousedown", () => {
+  lastPointerAt = performance.now();
+}, true);
+window.addEventListener("mouseup", () => {
+  lastPointerAt = performance.now();
+}, true);
 function revealCursorSoon() {
   if (revealRaf) return;
   revealRaf = window.requestAnimationFrame(() => {
     revealRaf = 0;
+    // A click lands where the reader can already see it. Scrolling for it
+    // would move the text right after the click, under the pointer, which
+    // is what makes a line feel like it jumped. Only the caret moved by
+    // the keyboard scrolls the page.
+    if (performance.now() - lastPointerAt < 500) return;
     const head = view.state.selection.main.head;
     revealPosition(head);
   });
@@ -1059,6 +1339,7 @@ function reloadDocument(payload: ReloadPayload) {
   currentMarkdown = payload.content;
   if (current) current.content = payload.content;
   view.setState(makeEditorState(payload.content));
+  searchCache = null;
   setReadOnly(readOnly);
   view.dispatch({ selection: { anchor, head } });
   loading = false;
@@ -1410,6 +1691,10 @@ function markdownFromHTML(html: string): string {
 }
 
 async function handlePaste(event: ClipboardEvent) {
+  // Fields paste their own text: the find bar sits inside the editor's
+  // element, and its input must get the clipboard, not the note.
+  const target = event.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
   if (isReadOnly() || !event.clipboardData) return;
   const data = event.clipboardData;
   const files = clipboardFiles(data);
@@ -1424,18 +1709,20 @@ async function handlePaste(event: ClipboardEvent) {
   // Take the code out of the HTML when it is there, otherwise let
   // CodeMirror insert the plain text unchanged.
   if (inFencedCode()) {
+    const literal = data.getData("text/plain");
     const code = html ? pastedCodeHTML(html) : null;
+    // The plain text keeps every line. When the HTML only holds one line
+    // but the clipboard's text has more, the HTML markup (spans, say)
+    // lost the breaks the text still has, so the text wins.
+    const htmlFlat = code !== null && !code.text.includes("\n");
+    if (literal && (!code || (htmlFlat && literal.includes("\n")))) {
+      event.preventDefault();
+      insertText(literal);
+      return;
+    }
     if (code) {
       event.preventDefault();
       insertText(code.text);
-      return;
-    }
-    // Not code: insert the clipboard's text literally, without the table
-    // and link treatment below.
-    const literal = data.getData("text/plain");
-    if (literal) {
-      event.preventDefault();
-      insertText(literal);
     }
     return;
   }
@@ -1487,6 +1774,31 @@ function inFencedCode(): boolean {
   return fenceAt(parseFences(lines), line) !== undefined;
 }
 
+/** codeText reads the text of a code container, keeping the line breaks
+ * its HTML draws with <br> or with block elements instead of newlines.
+ * textContent alone would join such a block into one line. */
+function codeText(root: HTMLElement): string {
+  const blockTags = new Set(["DIV", "P", "PRE", "LI", "TR", "SECTION", "ARTICLE"]);
+  let out = "";
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out += node.textContent ?? "";
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    if (node.tagName === "BR") {
+      out += "\n";
+      return;
+    }
+    const block = blockTags.has(node.tagName);
+    if (block && out.length > 0 && !out.endsWith("\n")) out += "\n";
+    node.childNodes.forEach(walk);
+    if (block && out.length > 0 && !out.endsWith("\n")) out += "\n";
+  };
+  root.childNodes.forEach(walk);
+  return out.replace(/\n+$/, "");
+}
+
 /** PastedCode is the text and language a clipboard's HTML holds. */
 interface PastedCode {
   text: string;
@@ -1511,7 +1823,7 @@ function pastedCodeHTML(html: string): PastedCode | null {
   const text =
     lines.length > 0
       ? Array.from(lines, (line) => line.textContent ?? "").join("\n")
-      : container.textContent ?? "";
+      : codeText(container);
   if (!text.trim()) return null;
 
   // Convert only a clipboard that is just the code block. A selection with
@@ -1536,6 +1848,23 @@ function pastedCodeHTML(html: string): PastedCode | null {
   return { text, lang: lang.trim().toLowerCase() };
 }
 
+/** insertIntoField fills the focused input or textarea with text, as a
+ * paste into it does, and reports whether there was one. */
+function insertIntoField(text: string): boolean {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLInputElement) && !(field instanceof HTMLTextAreaElement)) {
+    return false;
+  }
+  if (field.type === "checkbox" || field.type === "radio" || field.readOnly || field.disabled) {
+    return false;
+  }
+  const start = field.selectionStart ?? field.value.length;
+  const end = field.selectionEnd ?? field.value.length;
+  field.setRangeText(text, start, end, "end");
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+
 /** pasteFromClipboard pastes through the app: the page's Paste menu and
  * Shift+Cmd+V read the system clipboard, which the page's own APIs cannot.
  * Rich text becomes Markdown as a native paste does; plain text goes in
@@ -1556,6 +1885,9 @@ async function pasteFromClipboard(plain: boolean): Promise<void> {
     insertTitleText(clip.text);
     return;
   }
+  // A field of the page takes the text alone: the find bar's input is a
+  // field, and the clipboard's Markdown belongs in the note, not in it.
+  if (insertIntoField(clip.text)) return;
   // A code block takes the clipboard literally, as a paste with the mouse
   // does: no Markdown escaping and no paragraph breaks between its lines.
   if (inFencedCode()) {
@@ -1660,9 +1992,10 @@ function openContextMenu(event: MouseEvent) {
     closeBlockMenu();
     let x = event.clientX;
     let y = event.clientY;
-    // A right click moves the caret, as a native editor's does, unless it
-    // lands inside an existing selection. A menu the keyboard opened has
-    // no point of the page: it opens at the caret.
+    let menuPos = view.state.selection.main.head;
+    // A right click puts the caret where the menu opens, as a native
+    // editor's does. A menu the keyboard opened has no point of the page:
+    // it opens at the caret.
     if (x === 0 && y === 0) {
       const caret = view.coordsAtPos(view.state.selection.main.head);
       if (caret) {
@@ -1672,11 +2005,31 @@ function openContextMenu(event: MouseEvent) {
     } else {
       const selection = view.state.selection.main;
       const pos = view.posAtCoords({ x, y });
-      if (pos !== null && (pos < selection.from || pos > selection.to)) {
-        view.dispatch({ selection: { anchor: pos } });
+      contextClickPos = pos;
+      contextClickSelection = null;
+      if (pos !== null) {
+        menuPos = pos;
+        const inside = !selection.empty && pos >= selection.from && pos <= selection.to;
+        if (inside) {
+          // A menu opened on selected text works on that selection:
+          // keep it, so 复制 and 剪切 stay available. Should WebKit
+          // replace the selection with a line of its own, the
+          // selectionchange listener puts this range back.
+          contextClickSelection = { anchor: selection.anchor, head: selection.head };
+        } else {
+          // The caret follows the click. WebKit selects a whole line of
+          // its own on a right click; the selectionchange listener folds
+          // that range back to this position before the frame draws it.
+          // The click may also land in a code block whose ``` lines
+          // expand once the caret is inside, which moves the line the
+          // menu is over; scroll so it stays put.
+          const before = view.coordsAtPos(pos)?.top ?? null;
+          view.dispatch({ selection: { anchor: pos } });
+          if (before !== null) settleAfterReflow(pos, before);
+        }
       }
     }
-    showContextMenu(x, y, editorMenuEntries(target));
+    showContextMenu(x, y, editorMenuEntries(target, menuPos));
     return;
   }
   // Fields of the page, the find bar most of all, keep the system menu.
@@ -1763,8 +2116,261 @@ function selectTitleText(): void {
   els.title.focus();
 }
 
-/** editorMenuEntries lists what the document's right-click menu offers. */
-function editorMenuEntries(target: HTMLElement): ContextMenuEntry[] {
+/** imageMenuEntries is the menu of a picture: copy it, or set how wide it
+ * draws. The width is written into the Markdown, as Obsidian writes it. */
+function imageMenuEntries(pos: number, src: string, ref: string): ContextMenuEntry[] {
+  const width = (value: string) => () => setImageWidth(pos, value);
+  return [
+    { label: "复制图片", icon: menuIcons.copy, run: () => copyImage(src, ref) },
+    SEPARATOR,
+    { label: "原始大小", run: width("") },
+    { label: "25% 宽度", run: width("25%") },
+    { label: "50% 宽度", run: width("50%") },
+    { label: "75% 宽度", run: width("75%") },
+    { label: "100% 宽度", run: width("100%") },
+  ];
+}
+
+/** tableCellMenuEntries is the menu of a table cell: set the column's
+ * width, the row's height, or all columns / all rows at once. */
+function tableCellMenuEntries(cell: HTMLElement): ContextMenuEntry[] {
+  const wrap = cell.closest<HTMLElement>(".swift-table-wrap");
+  const lineIndex = Number(wrap?.dataset.tableLine ?? -1);
+  if (!Number.isFinite(lineIndex) || lineIndex < 0) return [];
+  const doc = view.state.doc;
+  const lines: string[] = [];
+  for (let i = 1; i <= doc.lines; i++) lines.push(doc.line(i).text);
+  const table = parseTables(lines, parseFences(lines)).find((t) => t.fromLine === lineIndex);
+  if (!table) return [];
+  const row = Number(cell.dataset.tableRow ?? -1);
+  const col = Number(cell.dataset.tableCol ?? 0);
+  const entries: ContextMenuEntry[] = [
+    { label: "列宽…", run: () => editTableSize(table, "width", col) },
+    { label: "行高…", run: () => editTableSize(table, "height", row + 1) },
+    SEPARATOR,
+    { label: "所有列宽…", run: () => editTableSize(table, "width", "all") },
+    { label: "所有行高…", run: () => editTableSize(table, "height", "all") },
+  ];
+  const sized = (table.widths ?? []).some((v) => v > 0) || (table.heights ?? []).some((v) => v > 0);
+  if (sized) {
+    entries.push(SEPARATOR, {
+      label: "恢复默认尺寸",
+      run: () => commitTableBlock({ ...table, widths: [], heights: [] }),
+    });
+  }
+  let columns = Math.max(table.header.length, table.align.length);
+  for (const r of table.rows) columns = Math.max(columns, r.length);
+  entries.push(SEPARATOR);
+  // The header row is the table's, not a row of its own: it stays.
+  if (row >= 0) entries.push({ label: "删除这一行", run: () => deleteTableRow(table, row) });
+  if (columns > 1) entries.push({ label: "删除这一列", run: () => deleteTableColumn(table, col) });
+  entries.push(
+    SEPARATOR,
+    { label: "复制为 Markdown", run: () => copyText(tableMarkdown(table)) },
+    { label: "删除表格", run: () => deleteTableBlock(table) },
+  );
+  return entries;
+}
+
+/** deleteTableBlock removes the whole table and the blank line after it. */
+function deleteTableBlock(table: TableBlock): void {
+  const doc = view.state.doc;
+  const first = doc.line(table.fromLine + 1);
+  const last = doc.line(Math.min(table.toLine + 1, doc.lines));
+  let to = last.to;
+  if (doc.sliceString(to, to + 1) === "\n") to += 1;
+  if (doc.sliceString(to, to + 1) === "\n") to += 1;
+  view.dispatch({ changes: { from: first.from, to, insert: "" } });
+}
+
+/** deleteTableRow drops a body row and its height; undo brings it back. */
+function deleteTableRow(table: TableBlock, row: number): void {
+  if (row < 0 || row >= table.rows.length) return;
+  const heights = [...(table.heights ?? [])];
+  heights.splice(row + 1, 1);
+  commitTableBlock({ ...table, rows: table.rows.filter((_, i) => i !== row), heights });
+}
+
+/** deleteTableColumn drops a column from every row, its width and its
+ * alignment. The last column stays: a table needs one. */
+function deleteTableColumn(table: TableBlock, col: number): void {
+  let columns = Math.max(table.header.length, table.align.length);
+  for (const r of table.rows) columns = Math.max(columns, r.length);
+  if (columns <= 1 || col < 0 || col >= columns) return;
+  const widths = [...(table.widths ?? [])];
+  widths.splice(col, 1);
+  commitTableBlock({
+    ...table,
+    header: table.header.filter((_, i) => i !== col),
+    align: table.align.filter((_, i) => i !== col),
+    rows: table.rows.map((r) => r.filter((_, i) => i !== col)),
+    widths,
+  });
+}
+
+/** editTableSize asks for a pixel size and writes it to one column or
+ * row, or to every column or row at once. */
+function editTableSize(table: TableBlock, kind: "width" | "height", index: number | "all"): void {
+  const values = (kind === "width" ? table.widths : table.heights) ?? [];
+  const current =
+    index === "all"
+      ? values.length > 0 && values.every((v) => v === values[0])
+        ? values[0]
+        : 0
+      : (values[index] ?? 0);
+  const label = kind === "width" ? "列宽" : "行高";
+  askSize(index === "all" ? `所有${label}` : label, current, (value) => {
+    setTableSize(table, kind, index, value);
+  });
+}
+
+/** setTableSize writes the sizes into the table's Markdown: an HTML
+ * comment right under the last row, which other tools read as nothing. */
+function setTableSize(
+  table: TableBlock,
+  kind: "width" | "height",
+  index: number | "all",
+  value: number,
+): void {
+  const widths = [...(table.widths ?? [])];
+  const heights = [...(table.heights ?? [])];
+  if (kind === "width") {
+    let count = Math.max(table.header.length, table.align.length);
+    for (const r of table.rows) count = Math.max(count, r.length);
+    while (widths.length < count) widths.push(0);
+    if (index === "all") widths.fill(value);
+    else widths[index] = value;
+  } else {
+    const count = table.rows.length + 1;
+    while (heights.length < count) heights.push(0);
+    if (index === "all") heights.fill(value);
+    else heights[index] = value;
+  }
+  commitTableBlock({ ...table, widths, heights });
+}
+
+/** commitTableBlock rewrites the lines of a table from its block. */
+function commitTableBlock(table: TableBlock): void {
+  if (isReadOnly()) return;
+  const doc = view.state.doc;
+  const first = doc.line(table.fromLine + 1);
+  const last = doc.line(table.toLine + 1);
+  const indent = /^[ \t]*/.exec(first.text)?.[0] ?? "";
+  const text = tableMarkdown(table, indent);
+  if (doc.sliceString(first.from, last.to) === text) return;
+  view.dispatch({ changes: { from: first.from, to: last.to, insert: text } });
+}
+
+/** askSize asks for a pixel size in a small dialog of the page's own;
+ * 0 means automatic. The web view has no window.prompt. */
+function askSize(title: string, value: number, done: (value: number) => void): void {
+  document.querySelector(".swift-size-dialog")?.remove();
+  const dialog = document.createElement("div");
+  dialog.className = "swift-size-dialog";
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-label", title);
+
+  const heading = document.createElement("div");
+  heading.className = "swift-size-dialog-title";
+  heading.textContent = title;
+  dialog.appendChild(heading);
+
+  const input = document.createElement("input");
+  input.className = "swift-size-dialog-input";
+  input.type = "text";
+  input.inputMode = "numeric";
+  input.value = String(value);
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", title);
+  dialog.appendChild(input);
+
+  const hint = document.createElement("div");
+  hint.className = "swift-size-dialog-hint";
+  hint.textContent = "像素；0 表示自动";
+  dialog.appendChild(hint);
+
+  const actions = document.createElement("div");
+  actions.className = "swift-size-dialog-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = "取消";
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.className = "mod-cta";
+  confirm.textContent = "确定";
+  actions.append(cancel, confirm);
+  dialog.appendChild(actions);
+
+  const close = () => {
+    document.removeEventListener("mousedown", onDown, true);
+    dialog.remove();
+    view.focus();
+  };
+  const submit = () => {
+    const text = input.value.trim();
+    const n = Number(text);
+    if (!/^\d+$/.test(text) || n > 2000) {
+      input.classList.add("is-invalid");
+      input.focus();
+      return;
+    }
+    close();
+    done(n);
+  };
+  function onDown(event: MouseEvent) {
+    if (!dialog.contains(event.target as Node)) close();
+  }
+  cancel.addEventListener("click", close);
+  confirm.addEventListener("click", submit);
+  input.addEventListener("input", () => input.classList.remove("is-invalid"));
+  input.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  });
+  dialog.addEventListener("mousedown", (event) => event.stopPropagation());
+  dialog.addEventListener("contextmenu", (event) => event.preventDefault());
+
+  document.addEventListener("mousedown", onDown, true);
+  document.body.appendChild(dialog);
+  input.focus();
+  input.select();
+}
+
+/** setImageWidth rewrites the image reference on the line at pos so it
+ * draws at width, or at its own size when width is empty. */
+function setImageWidth(pos: number, width: string) {
+  if (isReadOnly()) return;
+  const line = view.state.doc.lineAt(pos);
+  const text = line.text;
+  const wiki = /!\[\[([^\]]+)\]\]/.exec(text);
+  if (wiki) {
+    const target = wiki[1].split("|")[0].trim();
+    const next = width ? `![[${target}|${width}]]` : `![[${target}]]`;
+    view.dispatch({ changes: { from: line.from + wiki.index, to: line.from + wiki.index + wiki[0].length, insert: next } });
+    view.focus();
+    return;
+  }
+  const standard = /!\[([^\]]*)\]\(([^)]+)\)/.exec(text);
+  if (!standard) return;
+  const alt = standard[1].split("|")[0].trim();
+  const nextAlt = width ? `${alt}|${width}` : alt;
+  const next = `![${nextAlt}](${standard[2]})`;
+  view.dispatch({
+    changes: { from: line.from + standard.index, to: line.from + standard.index + standard[0].length, insert: next },
+  });
+  view.focus();
+}
+
+/** editorMenuEntries lists what the document's right-click menu offers at
+ * pos, where the caret would go. */
+function editorMenuEntries(target: HTMLElement, pos: number): ContextMenuEntry[] {
   const selection = view.state.selection.main;
   const hasSelection = !selection.empty;
   const readOnly = isReadOnly();
@@ -1817,7 +2423,81 @@ function editorMenuEntries(target: HTMLElement): ContextMenuEntry[] {
       view.focus();
     },
   });
+  if (!readOnly) entries.push(...orderedListMenuEntries(pos));
+  if (!readOnly) {
+    const cell = target.closest<HTMLElement>(".swift-table [data-table-col]");
+    if (cell) entries.push(...tableCellMenuEntries(cell));
+  }
   return entries;
+}
+
+/** orderedListMenuEntries is the numbering group of an ordered list item:
+ * carry on from the list above, start again at 1, or set the number. */
+function orderedListMenuEntries(pos: number): ContextMenuEntry[] {
+  const doc = view.state.doc;
+  if (pos < 0 || pos > doc.length) return [];
+  const line = doc.lineAt(pos);
+  const item = parseOrderedLine(line.text);
+  if (!item) return [];
+  return [
+    SEPARATOR,
+    {
+      label: "继续编号",
+      run: () => {
+        const prev = previousOrdered(line.number);
+        renumberListFrom(line.number, (prev?.number ?? 0) + 1, prev?.style);
+      },
+    },
+    {
+      label: "开始新列表",
+      run: () => renumberListFrom(line.number, 1),
+    },
+    {
+      label: "修改编号值…",
+      run: () => editListNumber(line.number),
+    },
+  ];
+}
+
+/** previousOrdered is the last ordered item above the line, skipping blank
+ * lines, so a new list can carry on from it. */
+function previousOrdered(before: number): { number: number; style: OrderedStyle } | null {
+  const doc = view.state.doc;
+  for (let n = before - 1; n >= 1; n--) {
+    const text = doc.line(n).text;
+    if (text.trim() === "") continue;
+    const item = parseOrderedLine(text);
+    if (item) return { number: item.number, style: item.style };
+    break;
+  }
+  return null;
+}
+
+/** renumberListFrom renumbers the ordered item at lineNumber and the
+ * items under it, in the list's own style unless style asks for another. */
+function renumberListFrom(lineNumber: number, start: number, style?: OrderedStyle) {
+  const doc = view.state.doc;
+  const lines: string[] = [];
+  for (let n = lineNumber; n <= doc.lines; n++) lines.push(doc.line(n).text);
+  const next = renumberOrderedFrom(lines, 0, start, style);
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (let i = 0; i < next.length; i++) {
+    if (next[i] === lines[i]) continue;
+    const line = doc.line(lineNumber + i);
+    changes.push({ from: line.from, to: line.to, insert: next[i] });
+  }
+  if (changes.length > 0) view.dispatch({ changes });
+  view.focus();
+}
+
+/** editListNumber opens the marker's own field on the caret's line. */
+function editListNumber(lineNumber: number) {
+  const marker = view.dom.querySelector<HTMLElement>(".cm-line.swift-active-line .swift-list-number");
+  if (!marker) {
+    view.dispatch({ selection: { anchor: view.state.doc.line(lineNumber).from } });
+    return;
+  }
+  marker.click();
 }
 
 /** runEditorCommand runs the web view's own cut or copy on the selection. */
@@ -2224,17 +2904,72 @@ els.title.addEventListener("paste", (event) => {
 
 // ---------------------------------------------------------------- outline
 
+// outlineItems are the headings the outline was last built from.
+let outlineItems: OutlineHeading[] = [];
+let outlineActiveRaf = 0;
+
+/** topLineAt is the document position at the top of the page's viewport.
+ * What is drawn there is exact; a page whose lines are not laid out yet
+ * (the window is hidden, or the page just jumped) falls back to the
+ * heights the editor has, which are the measured ones above the page. */
+function topLineAt(): number {
+  const rect = els.scroller.getBoundingClientRect();
+  const y = rect.top + 80;
+  const at = view.posAtCoords({ x: rect.left + 40, y });
+  if (at !== null) return at;
+  let lowest = 0;
+  for (const heading of outlineItems) {
+    const pos = Math.min(heading.offset, view.state.doc.length);
+    if (view.documentTop + view.lineBlockAt(pos).top > y) break;
+    lowest = pos;
+  }
+  return lowest;
+}
+
+/** activeOutlineIndex is the heading the page has been scrolled to: the
+ * last one that starts above the top of the page. */
+function activeOutlineIndex(): number {
+  return outlineIndexAt(outlineItems, topLineAt());
+}
+
+/** syncOutlineActive marks the heading the page has scrolled to and keeps
+ * it in sight inside the outline, which scrolls on its own. */
+function syncOutlineActive() {
+  if (els.outline.hidden) return;
+  const items = els.outlineList.children;
+  if (items.length === 0) return;
+  const active = activeOutlineIndex();
+  for (let i = 0; i < items.length; i++) {
+    items[i].classList.toggle("is-active", i === active);
+  }
+  const item = items[active];
+  if (!(item instanceof HTMLElement)) return;
+  const pad = 10;
+  const top = item.offsetTop;
+  const bottom = top + item.offsetHeight;
+  if (top < els.outline.scrollTop + pad) {
+    els.outline.scrollTop = top - pad;
+  } else if (bottom > els.outline.scrollTop + els.outline.clientHeight - pad) {
+    els.outline.scrollTop = bottom - els.outline.clientHeight + pad;
+  }
+}
+
+/** queueOutlineActive syncs the outline once per frame while scrolling. */
+function queueOutlineActive() {
+  if (outlineActiveRaf) return;
+  outlineActiveRaf = window.requestAnimationFrame(() => {
+    outlineActiveRaf = 0;
+    syncOutlineActive();
+  });
+}
+
 function renderOutline() {
   if (!current) return;
   if (els.outline.hidden) return;
   const lines = currentMarkdown.split("\n");
   const fences = parseFences(lines);
   const headings = outlineHeadings(lines, fences);
-  const activeLine = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
-  let currentHeading: OutlineHeading | null = null;
-  for (const heading of headings) {
-    if (heading.line <= activeLine) currentHeading = heading;
-  }
+  outlineItems = headings;
   els.outlineList.replaceChildren();
   if (headings.length === 0) {
     const empty = document.createElement("div");
@@ -2248,7 +2983,6 @@ function renderOutline() {
     item.type = "button";
     item.className = `outline-item outline-level-${heading.level}`;
     item.textContent = heading.text;
-    if (currentHeading === heading) item.classList.add("is-active");
     item.addEventListener("click", () => {
       const line = view.state.doc.line(Math.min(heading.line + 1, view.state.doc.lines));
       view.dispatch({ selection: { anchor: line.from } });
@@ -2257,6 +2991,7 @@ function renderOutline() {
     });
     els.outlineList.appendChild(item);
   }
+  syncOutlineActive();
 }
 
 function setOutlineOpen(open: boolean) {
@@ -2472,6 +3207,7 @@ els.scroller.addEventListener(
   () => {
     closeBlockMenu();
     queueScrollPosition();
+    queueOutlineActive();
   },
   { passive: true },
 );
@@ -2695,6 +3431,8 @@ flowchart LR
       fontSize: 16,
       lineHeight: 1.75,
       readableLineWidth: false,
+      indentMarks: true,
+      tabSize: 2,
       outlineOpen: false,
       outlineWidth: 240,
       savedAt: "",
@@ -2740,4 +3478,3 @@ flowchart LR
     platform: "web",
   };
 }
-

@@ -413,11 +413,11 @@ button {
 }
 
 .cm-line.swift-codeblock-first {
-  padding-top: 4px;
+  padding-top: 0;
 }
 
 .cm-line.swift-codeblock-last {
-  padding-bottom: 4px;
+  padding-bottom: 0;
 }
 
 .cm-line.swift-fence-line {
@@ -426,7 +426,7 @@ button {
 }
 
 .cm-line.swift-fence-active {
-  padding-top: 10px;
+  padding-top: 5px;
 }
 
 .cm-placeholder {
@@ -438,9 +438,34 @@ button {
   border-left: 1.5px solid var(--caret-color);
 }
 
-.cm-selectionBackground,
-.cm-content ::selection {
+.cm-selectionBackground {
   background-color: var(--text-selection) !important;
+}
+
+/* CodeMirror draws the first and last rows of a selection only as tall as
+   the text's em box, leaving half a line of leading empty above and
+   below; the rows between are drawn full height. Fill just those two
+   outer edges, or overlapping fills would double the colour. */
+.cm-selectionLayer > .cm-selectionBackground:first-child {
+  box-shadow: 0 calc((var(--line-height-normal, 1.5) - 1) * -0.5em) 0 var(--text-selection);
+}
+
+.cm-selectionLayer > .cm-selectionBackground:last-child {
+  box-shadow: 0 calc((var(--line-height-normal, 1.5) - 1) * 0.5em) 0 var(--text-selection);
+}
+
+/* A selection of one row is both the first and the last. */
+.cm-selectionLayer > .cm-selectionBackground:first-child:last-child {
+  box-shadow:
+    0 calc((var(--line-height-normal, 1.5) - 1) * -0.5em) 0 var(--text-selection),
+    0 calc((var(--line-height-normal, 1.5) - 1) * 0.5em) 0 var(--text-selection);
+}
+
+/* The editor draws the selection itself. The browser's own would show a
+   range the editor's state does not have, as after a right click that
+   moved the caret. */
+.cm-content ::selection {
+  background-color: transparent !important;
 }
 
 .cm-selectionLayer {
@@ -802,7 +827,7 @@ button {
   color: var(--text-faint);
   font-family: var(--font-monospace);
   font-size: var(--code-size);
-  line-height: var(--line-height-normal);
+  line-height: 1.2;
 }
 
 .cm-line.swift-fence-active {
@@ -810,14 +835,17 @@ button {
 }
 
 .cm-line.swift-fence-spacer {
-  height: 10px;
-  min-height: 10px;
-  padding: 0 !important;
+  padding: 5px 0 0 0 !important;
   overflow: hidden;
   background: var(--code-background);
   color: transparent;
-  font-size: 0 !important;
-  line-height: 0 !important;
+  font-family: var(--font-monospace);
+  font-size: var(--code-size);
+  line-height: 1.2;
+}
+
+.cm-line.swift-fence-spacer * {
+  color: transparent !important;
 }
 
 .cm-line.swift-fence-top {
@@ -830,6 +858,17 @@ button {
 
 .swift-fence-info {
   color: var(--text-muted);
+}
+
+/* The opening fence has no room above its text: taking the padding off
+   it and its spacer keeps the gap to the first code line as small as the
+   closing fence's, while the text stays centred in its line. */
+.cm-line.swift-fence-line.swift-fence-opening {
+  padding-top: 0;
+}
+
+.cm-line.swift-fence-spacer.swift-fence-top {
+  padding-top: 0 !important;
 }
 
 .swift-codeblock-line {
@@ -923,69 +962,168 @@ button {
   overflow-x: auto;
 }
 
-.swift-table-plus {
+/* ONES-style gutters: a grey handle strip above the columns and to the
+   left of the rows, revealed while the table is hovered or focused. */
+.swift-table-gutter {
   position: absolute;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--interactive-accent);
-  color: var(--text-on-accent);
-  font-family: var(--font-interface);
-  font-size: 0;
-  line-height: 0;
-  color: transparent;
-  cursor: default;
+  z-index: 3;
   opacity: 0;
   transition: opacity 0.12s ease;
 }
 
-/* Draw the plus as two bars: the text glyph sits on its font baseline and
-   never looks quite centered in the circle. */
-.swift-table-plus::before,
-.swift-table-plus::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  border-radius: 1px;
-  background: var(--text-on-accent);
-  transform: translate(-50%, -50%);
-}
-
-.swift-table-plus::before {
-  width: 9px;
-  height: 1.5px;
-}
-
-.swift-table-plus::after {
-  width: 1.5px;
-  height: 9px;
-}
-
-.swift-table-editable:hover .swift-table-plus,
-.swift-table-editable:focus-within .swift-table-plus {
+.swift-table-editable:hover .swift-table-gutter,
+.swift-table-editable:focus-within .swift-table-gutter {
   opacity: 1;
 }
 
-.swift-table-plus-row {
-  left: 3px;
-  bottom: 5px;
+.swift-table-colgutter {
+  height: 6px;
 }
 
-.swift-table-plus-column {
-  right: 3px;
-  top: 5px;
+.swift-table-rowgutter {
+  width: 6px;
+}
+
+.swift-table-handle {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--background-modifier-border);
+  cursor: default;
+}
+
+.swift-table-handle:hover {
+  background: var(--background-modifier-border-hover);
+}
+
+.swift-table-colhandle {
+  top: 0;
+  height: 6px;
+}
+
+.swift-table-rowhandle {
+  left: 0;
+  width: 6px;
+}
+
+/* A six-dot grip drawn on the hovered handle, as ONES shows. */
+.swift-table-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 6px;
+  height: 6px;
+  opacity: 0;
+  background-image: radial-gradient(currentColor 1px, transparent 1px);
+  background-size: 3px 3px;
+  color: var(--text-muted);
+}
+
+.swift-table-handle:hover::before {
+  opacity: 1;
+}
+
+/* Round drag grips on the borders between columns / rows. */
+.swift-table-grip {
+  position: absolute;
+  z-index: 4;
+  width: 12px;
+  height: 12px;
+  background: transparent;
+}
+
+.swift-table-grip::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--background-modifier-border-hover);
+}
+
+.swift-table-colgrip {
+  top: -3px;
+  cursor: col-resize;
+}
+
+.swift-table-rowgrip {
+  left: -3px;
+  cursor: row-resize;
+}
+
+.swift-table-grip:hover::before {
+  background: var(--interactive-accent);
+}
+
+/* The ⌄ at a cell's right edge opens its menu. */
+.swift-table-chevron {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: default;
+  opacity: 0;
+}
+
+.swift-table-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.swift-table th:hover .swift-table-chevron,
+.swift-table td:hover .swift-table-chevron,
+.swift-table .is-editing .swift-table-chevron {
+  opacity: 1;
+}
+
+.swift-table-chevron:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* Table display options (表格设置). */
+.swift-table-no-hr thead th {
+  background: transparent;
+  color: var(--text-normal);
+  font-weight: 400;
+  border-bottom: 0;
+}
+
+.swift-table-hc th:first-child,
+.swift-table-hc td:first-child,
+.swift-table td.swift-table-colhead {
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.swift-table-no-st tbody tr:nth-child(even) td {
+  background: transparent;
+}
+
+.swift-table-hl,
+.swift-table-hl th,
+.swift-table-hl td {
+  border-color: transparent !important;
 }
 
 .swift-table {
   width: 100%;
-  overflow: hidden;
+  max-width: 100%;
   border: 1px solid var(--background-modifier-border);
   border-radius: 8px;
   border-collapse: separate;
@@ -994,12 +1132,41 @@ button {
   line-height: 1.5;
 }
 
+/* The table no longer clips its overflow, so the row delete button beside
+   it shows; the corner cells draw the rounded corners instead. */
+.swift-table thead tr:first-child th:first-child {
+  border-top-left-radius: 7px;
+}
+
+.swift-table thead tr:first-child th:last-child {
+  border-top-right-radius: 7px;
+}
+
+.swift-table tbody tr:last-child td:first-child {
+  border-bottom-left-radius: 7px;
+}
+
+.swift-table tbody tr:last-child td:last-child {
+  border-bottom-right-radius: 7px;
+}
+
 .swift-table th,
 .swift-table td {
   padding: 9px 14px;
   border: 0;
   text-align: left;
   vertical-align: middle;
+  /* Long unbroken strings (paths, URLs) wrap inside the cell so a narrow
+     page shows the whole table instead of cutting it off. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* A rule between the columns, as in a spreadsheet; the outer frame is
+   the table's own border. */
+.swift-table th + th,
+.swift-table td + td {
+  border-left: 1px solid var(--background-modifier-border);
 }
 
 /* No outer or cell grid: Onevra tables read as a header rule, quiet
@@ -1073,6 +1240,121 @@ button {
 .swift-table u {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* Selected cells and the edge holds that resize them ----------------- */
+
+.swift-table th.swift-table-cell-selected,
+.swift-table tbody tr td.swift-table-cell-selected {
+  background: var(--text-selection);
+}
+
+.swift-table-resize {
+  position: absolute;
+  z-index: 3;
+  background: transparent;
+}
+
+.swift-table-resize-col {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+}
+
+.swift-table-resize-row {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 7px;
+  cursor: row-resize;
+}
+
+.swift-table-resize-col:hover,
+.swift-table-resize-row:hover {
+  background: var(--text-selection);
+}
+
+body.swift-table-resizing {
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Table size dialog -------------------------------------------------- */
+
+.swift-size-dialog {
+  position: fixed;
+  z-index: 90;
+  top: 24%;
+  left: 50%;
+  box-sizing: border-box;
+  width: 250px;
+  padding: 16px;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 12px;
+  background: var(--background-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);
+  transform: translateX(-50%);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: 13px;
+}
+
+.swift-size-dialog-title {
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+
+.swift-size-dialog-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 7px;
+  outline: none;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.swift-size-dialog-input:focus {
+  border-color: var(--interactive-accent);
+}
+
+.swift-size-dialog-input.is-invalid {
+  border-color: #e5484d;
+}
+
+.swift-size-dialog-hint {
+  margin-top: 6px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.swift-size-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.swift-size-dialog-actions button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+  font: inherit;
+}
+
+.swift-size-dialog-actions button.mod-cta {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
 }
 
 /* Embeds ------------------------------------------------------------- */
@@ -1168,96 +1450,146 @@ button {
 }
 
 .cm-panel.cm-search {
-  position: relative;
+  box-sizing: border-box;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  width: 360px !important;
+  flex-direction: column;
+  gap: 10px;
+  width: 420px !important;
   max-width: calc(100vw - 32px) !important;
   margin: 10px 0 0 0;
-  padding: 7px 26px 7px 9px !important;
+  padding: 12px 14px !important;
   border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
+  border-radius: 12px;
   background: var(--background-primary);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);
   color: var(--text-normal);
   font-family: var(--font-interface);
   font-size: 13px;
 }
 
-.cm-panel.cm-search [name="replace"],
-.cm-panel.cm-search [name="replaceAll"],
-.cm-panel.cm-search label:has([name="word"]) {
-  display: none !important;
+.cm-panel.cm-search .swift-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
 }
 
-.cm-panel.cm-search input[name="search"] {
-  width: 150px;
-  height: 26px;
-  padding: 2px 7px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 5px;
+.cm-panel.cm-search .swift-search-main input[name="search"] {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   outline: none;
-  background: var(--background-primary);
+  background: var(--background-secondary);
   color: var(--text-normal);
   font-family: var(--font-interface);
   font-size: 13px;
 }
 
-.cm-panel.cm-search input[name="search"]:focus {
+.cm-panel.cm-search .swift-search-main input[name="search"]:focus {
   border-color: var(--interactive-accent);
+  background: var(--background-primary);
 }
 
-.cm-panel.cm-search button {
-  height: 26px;
-  min-width: 26px;
-  padding: 0 6px;
+.cm-panel.cm-search .swift-search-count {
+  flex: none;
+  min-width: 34px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cm-panel.cm-search .swift-search-nav {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.cm-panel.cm-search .swift-search-nav button,
+.cm-panel.cm-search [name="close"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-interface);
-  font-size: 12px;
   cursor: default;
 }
 
-.cm-panel.cm-search button:hover {
+.cm-panel.cm-search [name="close"] {
+  position: static !important;
+  margin: 0;
+  font-size: 0;
+}
+
+.cm-panel.cm-search [name="close"]::before {
+  content: "×";
+  font-size: 18px;
+  line-height: 1;
+}
+
+.cm-panel.cm-search .swift-search-nav button:hover,
+.cm-panel.cm-search [name="close"]:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.cm-panel.cm-search label {
+.cm-panel.cm-search .swift-search-nav svg {
+  width: 16px;
+  height: 16px;
+}
+
+.cm-panel.cm-search .swift-search-options {
+  gap: 14px;
+  padding: 0 2px;
+}
+
+.cm-panel.cm-search .swift-search-options label {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 5px;
   color: var(--text-muted);
   font-size: 12px;
   white-space: nowrap;
 }
 
-.cm-panel.cm-search label input[type="checkbox"] {
+.cm-panel.cm-search .swift-search-options label input[type="checkbox"] {
+  margin: 0;
   accent-color: var(--interactive-accent);
 }
 
+.cm-panel.cm-search .swift-search-all {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: default;
+}
+
+.cm-panel.cm-search .swift-search-all:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.cm-panel.cm-search [name="replace"],
+.cm-panel.cm-search [name="replaceAll"],
+.cm-panel.cm-search .swift-search-options > label:nth-child(3),
 .cm-panel.cm-search br {
-  display: none;
-}
-
-.cm-panel.cm-search [name="close"] {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 20px;
-  min-width: 20px;
-  height: 20px;
-  padding: 0;
-  font-size: 15px;
-  line-height: 18px;
-}
-
-.cm-panel.cm-search input[type="checkbox"] {
-  accent-color: var(--interactive-accent);
+  display: none !important;
 }
 
 /* Status bar --------------------------------------------------------- */
@@ -1440,11 +1772,17 @@ body.is-resizing-outline {
   max-height: 330px;
   padding: 6px;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-m);
   background: var(--background-primary);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08);
   font-family: var(--font-interface);
+}
+
+.slash-menu::-webkit-scrollbar {
+  display: none;
 }
 
 .slash-item {
@@ -1561,6 +1899,84 @@ body.is-resizing-outline {
   height: 1px;
   margin: 4px 7px;
   background: rgba(0, 0, 0, 0.07);
+}
+
+.editor-menu-tick {
+  flex: none;
+  width: 14px;
+  color: var(--interactive-accent);
+  font-size: 12px;
+}
+
+.editor-menu-swatch {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-left: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+}
+
+.editor-menu-swatch.is-none {
+  background:
+    linear-gradient(to top right, transparent 46%, var(--background-modifier-border-hover) 46%, var(--background-modifier-border-hover) 54%, transparent 54%);
+}
+
+.editor-menu-arrow {
+  flex: none;
+  margin-left: 10px;
+  color: var(--text-faint);
+  font-size: 14px;
+}
+
+.editor-menu-item.is-open {
+  background: rgba(0, 0, 0, 0.055);
+}
+
+.editor-menu-palette {
+  padding: 8px;
+}
+
+.editor-menu-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 26px);
+  gap: 6px;
+}
+
+.editor-menu-color {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  cursor: default;
+}
+
+.editor-menu-color.is-none {
+  background:
+    linear-gradient(to top right, transparent 46%, var(--background-modifier-border-hover) 46%, var(--background-modifier-border-hover) 54%, transparent 54%);
+}
+
+.editor-menu-color.is-current {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+.editor-menu-palette-reset {
+  width: 100%;
+  height: 28px;
+  margin-top: 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: 12px;
+  cursor: default;
+}
+
+.editor-menu-palette-reset:hover {
+  background: var(--background-modifier-hover);
 }
 
 /* Notice ------------------------------------------------------------- */

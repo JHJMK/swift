@@ -27,9 +27,8 @@ func TestPresignV4MatchesAWSExample(t *testing.T) {
 
 // A bucket nobody may read still yields a link that lives for a while.
 func TestPresignGet(t *testing.T) {
-	store, err := NewS3Store(Settings{
+	store, err := NewS3Store(S3Settings{
 		Enabled:   true,
-		Provider:  ProviderS3,
 		Endpoint:  "https://s3.example.com",
 		Region:    "cn-east-1",
 		Bucket:    "notes",
@@ -66,9 +65,8 @@ func TestPresignGet(t *testing.T) {
 
 // PublicURL is the plain, unsigned address of a shared file.
 func TestPublicURL(t *testing.T) {
-	store, err := NewS3Store(Settings{
+	store, err := NewS3Store(S3Settings{
 		Enabled:   true,
-		Provider:  ProviderS3,
 		Endpoint:  "https://s3.bitiful.net",
 		Region:    "cn-east-1",
 		Bucket:    "notes",
@@ -86,9 +84,8 @@ func TestPublicURL(t *testing.T) {
 		t.Fatalf("url: %s, want %s", got, want)
 	}
 
-	pathStyle, err := NewS3Store(Settings{
+	pathStyle, err := NewS3Store(S3Settings{
 		Enabled:   true,
-		Provider:  ProviderS3,
 		Endpoint:  "https://minio.example.com",
 		Bucket:    "notes",
 		PathStyle: true,
@@ -110,9 +107,8 @@ func TestPublicURL(t *testing.T) {
 // The share store writes to the share bucket with the mirror's service
 // and credentials.
 func TestShareStore(t *testing.T) {
-	settings := Settings{
+	settings := S3Settings{
 		Enabled:     true,
-		Provider:    ProviderS3,
 		Endpoint:    "https://s3.bitiful.net",
 		Region:      "cn-east-1",
 		Bucket:      "backup",
@@ -137,10 +133,10 @@ func TestShareStore(t *testing.T) {
 		t.Fatalf("link %s, want %s", link, want)
 	}
 
-	if _, err := (Settings{Provider: ProviderS3, Enabled: true}).ShareStore(); err == nil {
+	if _, err := (S3Settings{Enabled: true}).ShareStore(); err == nil {
 		t.Fatal("sharing without a share bucket was accepted")
 	}
-	if _, err := (Settings{Provider: ProviderS3, Enabled: true, ShareBucket: "a/b"}).ShareStore(); err == nil {
+	if _, err := (S3Settings{Enabled: true, ShareBucket: "a/b"}).ShareStore(); err == nil {
 		t.Fatal("a share bucket with a slash was accepted")
 	}
 }

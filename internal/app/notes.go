@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,6 +56,17 @@ func (a *app) loadNoteTabs() {
 		}
 		seen[tab.Source] = true
 		kept = append(kept, tab)
+	}
+	// A tab of a file opened from outside shows what the file holds now:
+	// the copy kept here is a cache, and the file may have changed in
+	// another editor since it was last opened.
+	for i := range kept {
+		if kept[i].Source == "" {
+			continue
+		}
+		if raw, err := os.ReadFile(kept[i].Source); err == nil {
+			kept[i].Body = string(raw)
+		}
 	}
 	a.noteTabs = append([]NoteTab{quick}, kept...)
 	a.noteActive = active
@@ -194,6 +206,12 @@ func (a *app) openNoteTab(index int) {
 func (a *app) openFileTab(source, title, body string) {
 	a.loadNoteTabs()
 	if index := a.noteTabIndex(source); index >= 0 {
+		// The file is the source of truth: show what was just read, not
+		// the copy the tab kept from an earlier visit.
+		if a.noteTabs[index].Body != body {
+			a.noteTabs[index].Body = body
+			a.saveNoteTabs()
+		}
 		a.openNoteTab(index)
 		return
 	}
@@ -249,5 +267,38 @@ func (a *app) writeNoteTab(source, title, body string) error {
 	if source == "" {
 		return a.vault.WriteNote(title, body)
 	}
+	// The tab of a file opened from outside edits that file: keep the
+	// cache in step, but write the file the author is looking at.
+	if err := writeFileReplacing(source, body); err != nil {
+		return err
+	}
 	return a.vault.WriteNoteTabs(a.openedTabs(), a.noteActive)
+}
+
+// writeFileReplacing writes path through a temporary file beside it, so an
+// interrupted save never leaves half a document, and keeps the file's own
+// permissions.
+func writeFileReplacing(path, body string) error {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".swift-tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.WriteString(body); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }

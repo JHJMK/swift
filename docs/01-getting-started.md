@@ -55,6 +55,9 @@ go tool mygo dev
 # 当前平台
 make build
 
+# macOS（Intel + Apple 芯片）和 Windows
+make build-all
+
 # 指定平台
 make build PLATFORM=darwin/arm64
 make build PLATFORM=windows/amd64

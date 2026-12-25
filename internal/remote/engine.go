@@ -66,8 +66,8 @@ type Status struct {
 type Options struct {
 	// Root is the vault folder.
 	Root string
-	// Store is the remote to mirror to.
-	Store Store
+	// FS is the remote file system to mirror to.
+	FS FS
 	// StatePath is the manifest file, by default
 	// <root>/.swift/sync-state.json.
 	StatePath string
@@ -78,11 +78,11 @@ type Options struct {
 	HeldPrefixes func() ([]string, error)
 }
 
-// Engine mirrors a vault to a Store. It is safe from any goroutine; one
+// Engine mirrors a vault to an FS. It is safe from any goroutine; one
 // sync runs at a time, and a second call waits.
 type Engine struct {
 	root      string
-	store     Store
+	fs        FS
 	statePath string
 	held      func() ([]string, error)
 
@@ -100,8 +100,8 @@ type Engine struct {
 
 // NewEngine reads the manifest of root and prepares to mirror it.
 func NewEngine(opts Options) (*Engine, error) {
-	if opts.Store == nil {
-		return nil, errors.New("remote: no store")
+	if opts.FS == nil {
+		return nil, errors.New("remote: no fs")
 	}
 	root, err := filepath.Abs(opts.Root)
 	if err != nil {
@@ -120,7 +120,7 @@ func NewEngine(opts Options) (*Engine, error) {
 	}
 	e := &Engine{
 		root:      root,
-		store:     opts.Store,
+		fs:        opts.FS,
 		statePath: statePath,
 		held:      opts.HeldPrefixes,
 		run:       make(chan struct{}, 1),
@@ -135,8 +135,8 @@ func (e *Engine) Status() Status {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return Status{
-		Target:      e.store.Target(),
-		Description: e.store.Describe(),
+		Target:      e.fs.Target(),
+		Description: e.fs.Describe(),
 		Syncing:     e.syncing,
 		LastSync:    e.lastSync,
 		LastErr:     e.lastErr,
@@ -214,7 +214,7 @@ func (e *Engine) DeletePaths(ctx context.Context, prefixes []string) error {
 		if e.localExists(rel) {
 			continue
 		}
-		if err := e.store.Delete(ctx, rel); err != nil {
+		if err := e.fs.Delete(ctx, rel); err != nil {
 			addErr(err)
 			continue
 		}
@@ -337,7 +337,7 @@ func (e *Engine) sync(ctx context.Context) (Result, error) {
 			e.setEntry(rel, Entry{Size: info.Size(), MTime: info.ModTime().UnixNano(), Hash: sum})
 			return nil
 		}
-		if err := e.store.PutFile(ctx, rel, p); err != nil {
+		if err := e.fs.PutFile(ctx, rel, p); err != nil {
 			addErr(err)
 			return nil
 		}
@@ -370,7 +370,7 @@ func (e *Engine) sync(ctx context.Context) (Result, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return res, ctxErr
 		}
-		if err := e.store.Delete(ctx, rel); err != nil {
+		if err := e.fs.Delete(ctx, rel); err != nil {
 			addErr(err)
 			continue
 		}
@@ -431,7 +431,7 @@ func (e *Engine) load() {
 	if json.Unmarshal(b, &state) != nil || state.Version != stateVersion {
 		return
 	}
-	if state.Target != e.store.Target() {
+	if state.Target != e.fs.Target() {
 		// A manifest of another remote says nothing about this one.
 		return
 	}
@@ -451,7 +451,7 @@ func (e *Engine) save() error {
 	e.mu.Unlock()
 	b, err := json.MarshalIndent(stateFile{
 		Version: stateVersion,
-		Target:  e.store.Target(),
+		Target:  e.fs.Target(),
 		Entries: entries,
 	}, "", "  ")
 	if err != nil {

@@ -13,9 +13,12 @@ type dragItem struct {
 
 func (a *app) view(c *ui.Context) {
 	a.finishLakebookImport()
+	if a.syncRestoreDone.Swap(false) {
+		a.refreshTree()
+	}
 	a.restartSyncIfPending()
 	a.applyTheme(c)
-	if result := a.syncNote.takeResult(); result != nil {
+	if result := a.takeSyncResult(); result != nil {
 		a.syncResult = result
 	}
 	if a.deferred != nil {
@@ -46,8 +49,8 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.promptModal(c)
 	a.firstDocModal(c)
-	a.confirmModal(c)
 	a.settingsModal(c)
+	a.confirmModal(c)
 	a.pageSettingsModal(c)
 	a.trashModal(c)
 	a.searchModal(c)

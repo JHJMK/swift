@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -50,13 +51,25 @@ type S3Store struct {
 	retryDelay func(attempt int) time.Duration
 }
 
+var _ FS = (*S3Store)(nil)
+
+type s3ListObject struct {
+	Key string `xml:"Key"`
+}
+
+type s3ListPage struct {
+	Contents              []s3ListObject `xml:"Contents"`
+	IsTruncated           bool           `xml:"IsTruncated"`
+	NextContinuationToken string         `xml:"NextContinuationToken"`
+}
+
 // s3Attempts is how many times an upload is tried before it fails: a
 // CDN or a load balancer in front of the bucket may return a transient
 // 5xx while the object is stored or the next request succeeds.
 const s3Attempts = 4
 
 // NewS3Store opens the bucket s names.
-func NewS3Store(settings Settings) (*S3Store, error) {
+func NewS3Store(settings S3Settings) (*S3Store, error) {
 	settings = settings.Normalized()
 	// A store is only built for a remote that is turned on, and needs the
 	// fields S3 cannot do without.
@@ -341,6 +354,183 @@ func (s *S3Store) Ping(ctx context.Context) error {
 		return fmt.Errorf("删除测试对象失败：%w", err)
 	}
 	return nil
+}
+
+// listURL addresses the ListObjectsV2 API under the store's bucket and
+// prefix. Query names and values are sorted and AWS-escaped for signing.
+func (s *S3Store) listURL(token string) (*url.URL, error) {
+	base := strings.TrimSuffix(s.endpoint.EscapedPath(), "/")
+	var raw string
+	if s.pathStyle {
+		raw = s.endpoint.Scheme + "://" + s.endpoint.Host + base + "/" + awsEscape(s.bucket)
+	} else {
+		raw = s.endpoint.Scheme + "://" + s.bucket + "." + s.endpoint.Host + base + "/"
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	query := []string{"list-type=2"}
+	if s.prefix != "" {
+		query = append(query, "prefix="+awsEscape(s.prefix+"/"))
+	}
+	if token != "" {
+		query = append(query, "continuation-token="+awsEscape(token))
+	}
+	sort.Strings(query)
+	u.RawQuery = strings.Join(query, "&")
+	u.RawPath = u.EscapedPath()
+	return u, nil
+}
+
+func (s *S3Store) listPage(ctx context.Context, token string) (*s3ListPage, error) {
+	u, err := s.listURL(token)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for attempt := 1; attempt <= s3Attempts; attempt++ {
+		if attempt > 1 {
+			if err := s.waitRetry(ctx, attempt-1); err != nil {
+				return nil, err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		signV4(req, emptyPayloadHash, s.accessKey, s.secretKey, s.sessionToken, s.region, time.Now())
+		resp, err := s.client.Do(req)
+		if err != nil {
+			lastErr = err
+			if !s.retryable(lastErr) {
+				break
+			}
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			if !s.retryable(lastErr) {
+				break
+			}
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			message := strings.TrimSpace(string(body))
+			if message == "" {
+				message = http.StatusText(resp.StatusCode)
+			}
+			lastErr = &s3HTTPError{Status: resp.StatusCode, Message: truncate(message, 400)}
+			if !s.retryable(lastErr) {
+				break
+			}
+			continue
+		}
+		var page s3ListPage
+		if err := xml.Unmarshal(body, &page); err != nil {
+			return nil, fmt.Errorf("解析 S3 远端清单失败：%w", err)
+		}
+		return &page, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("S3 没有返回响应")
+	}
+	if s.retryable(lastErr) {
+		return nil, fmt.Errorf("读取 S3 远端清单失败（已尝试 %d 次）：%w", s3Attempts, lastErr)
+	}
+	return nil, fmt.Errorf("读取 S3 远端清单失败：%w", lastErr)
+}
+
+// List reads all object keys under the configured prefix, page by page.
+func (s *S3Store) List(ctx context.Context) ([]string, error) {
+	prefix := ""
+	if s.prefix != "" {
+		prefix = s.prefix + "/"
+	}
+	var out []string
+	token := ""
+	for {
+		page, err := s.listPage(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range page.Contents {
+			if strings.HasSuffix(obj.Key, "/") {
+				continue
+			}
+			rel := obj.Key
+			if prefix != "" {
+				rel = strings.TrimPrefix(obj.Key, prefix)
+				if rel == obj.Key {
+					continue
+				}
+			}
+			if err := checkRel(rel); err != nil {
+				continue
+			}
+			out = append(out, rel)
+		}
+		if !page.IsTruncated {
+			break
+		}
+		if page.NextContinuationToken == "" {
+			return nil, errors.New("读取 S3 远端清单失败：续页缺少令牌")
+		}
+		token = page.NextContinuationToken
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// Open downloads one object. The caller closes the returned body.
+func (s *S3Store) Open(ctx context.Context, rel string) (io.ReadCloser, error) {
+	u, err := s.objectURL(rel)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for attempt := 1; attempt <= s3Attempts; attempt++ {
+		if attempt > 1 {
+			if err := s.waitRetry(ctx, attempt-1); err != nil {
+				return nil, fmt.Errorf("下载 S3 文件 %s 失败：%w", rel, err)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		signV4(req, emptyPayloadHash, s.accessKey, s.secretKey, s.sessionToken, s.region, time.Now())
+		resp, err := s.client.Do(req)
+		if err != nil {
+			lastErr = err
+			if !s.retryable(lastErr) {
+				break
+			}
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return resp.Body, nil
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		_ = resp.Body.Close()
+		message := strings.TrimSpace(string(body))
+		if message == "" {
+			message = http.StatusText(resp.StatusCode)
+		}
+		lastErr = &s3HTTPError{Status: resp.StatusCode, Message: truncate(message, 400)}
+		if !s.retryable(lastErr) {
+			break
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("S3 没有返回响应")
+	}
+	if s.retryable(lastErr) {
+		return nil, fmt.Errorf("下载 S3 文件 %s 失败（已尝试 %d 次）：%w", rel, s3Attempts, lastErr)
+	}
+	return nil, fmt.Errorf("下载 S3 文件 %s 失败：%w", rel, lastErr)
 }
 
 // do sends a signed request and turns an error status into an error with

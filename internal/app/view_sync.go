@@ -3,77 +3,98 @@ package app
 import (
 	"fmt"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"swift/internal/remote"
 )
 
-// syncHTTPLabel is how the app's own server is named while it is still
-// being built.
-const syncHTTPLabel = "自建服务（开发中…）"
+// syncHTTPLabel is how the app's own server is named in the settings.
+const syncHTTPLabel = "自建服务"
+
+// swiftServerRepo is the open-source server that speaks the sync API.
+const swiftServerRepo = "https://github.com/JHJMK/swift-server"
+
+const (
+	syncTabS3 = iota
+	syncTabServer
+)
 
 // syncSettingsSection is the remote sync part of the settings window.
 func (a *app) syncSettingsSection(c *ui.Context) {
 	t := c.Theme()
 	s := &a.cfg.Sync
-	if s.Enabled && s.Provider != remote.ProviderS3 && s.Provider != remote.ProviderHTTP {
-		s.Provider = remote.ProviderS3
+	if !a.syncTabInit {
+		a.syncTabInit = true
+		if s.Server.Enabled && !s.S3.Enabled {
+			a.syncTab = syncTabServer
+		} else {
+			a.syncTab = syncTabS3
+		}
 	}
 	ui.Column(c).Gap(8).Children(func() {
-		ui.Text(c, "把文档目录单向镜像到远端：本地改动会自动上传，从回收站彻底删除的文档也会从远端删除。外部引用的知识库不参与同步。").
+		ui.Text(c, "把文档目录单向镜像到远端：本地改动会自动上传，从回收站彻底删除的文档也会从远端删除。外部引用的知识库不参与同步。S3 和自建服务是两个独立的远端，可以各自开关、同时启用；下面切换要配置的远端。").
 			FontSize(12).TextColor(t.TextMuted)
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "启用").FontSize(13)
-			sw := ui.Switch(c, &s.Enabled)
-			if sw.Changed() {
-				if s.Enabled && s.Provider == "" {
-					s.Provider = remote.ProviderS3
-				}
-				a.update()
+		ui.Tabs(c, &a.syncTab, "S3", syncHTTPLabel)
+		if a.syncTab == syncTabServer {
+			a.syncRemoteHead(c, syncHTTPLabel, &s.Server.Enabled, &s.Server.IntervalSeconds, &s.Server.Manual)
+			if s.Server.Enabled {
+				a.serverSyncFields(c, &s.Server)
 			}
-			ui.Box(c).Width(10)
-			ui.Text(c, "类型").FontSize(13)
-			label := syncProviderLabel(s.Provider)
-			sel := ui.Select(c, &label, []string{"S3", syncHTTPLabel}).Label("远端类型").Width(182)
-			if sel.Changed() {
-				s.Provider = syncProviderFromLabel(label)
-				a.update()
+		} else {
+			a.syncRemoteHead(c, "S3", &s.S3.Enabled, &s.S3.IntervalSeconds, &s.S3.Manual)
+			if s.S3.Enabled {
+				a.s3SyncFields(c, &s.S3)
 			}
-			ui.Box(c).Grow(1)
-			ui.Text(c, "自动同步").FontSize(13)
-			interval := syncIntervalLabel(*s)
-			isel := ui.Select(c, &interval, []string{"关闭（仅手动）", "15 秒", "30 秒", "1 分钟", "5 分钟"}).
-				Label("自动同步").Width(140)
-			if isel.Changed() {
-				if interval == "关闭（仅手动）" {
-					s.Manual = true
-				} else {
-					s.Manual = false
-					s.IntervalSeconds = intervalSeconds(interval)
-				}
-				a.update()
-			}
-		})
-
-		if s.Enabled && s.Manual {
-			ui.Text(c, "自动同步已关闭：只有点“立即同步”时才会上传或删除。").
-				FontSize(12).TextColor(t.TextMuted)
-		}
-
-		if !s.Enabled {
-			ui.Text(c, "打开后，Swift 会把知识库里的 Markdown、图片和附件镜像到远端。").
-				FontSize(12).TextColor(t.TextMuted)
-			return
-		}
-
-		switch s.Provider {
-		case remote.ProviderHTTP:
-			a.serverSyncFields(c)
-		default:
-			a.s3SyncFields(c)
 		}
 	})
+}
+
+// syncTabProvider is the remote whose settings the selected tab shows.
+func (a *app) syncTabProvider() remote.Provider {
+	if a.syncTab == syncTabServer {
+		return remote.ProviderHTTP
+	}
+	return remote.ProviderS3
+}
+
+// syncRemoteEnabled reports whether provider is switched on in the
+// unsaved settings the form is editing.
+func (a *app) syncRemoteEnabled(provider remote.Provider) bool {
+	if provider == remote.ProviderHTTP {
+		return a.cfg.Sync.Server.Enabled
+	}
+	return a.cfg.Sync.S3.Enabled
+}
+
+// syncRemoteHead is one remote's switch and its own automatic sync
+// choice; its fields follow when it is on.
+func (a *app) syncRemoteHead(c *ui.Context, name string, enabled *bool, interval *int, manual *bool) {
+	t := c.Theme()
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, name).FontSize(13).Bold()
+		ui.Text(c, "启用").FontSize(13)
+		ui.Switch(c, enabled)
+		ui.Box(c).Grow(1)
+		ui.Text(c, "自动同步").FontSize(13)
+		label := syncIntervalLabel(*manual, *interval)
+		isel := ui.Select(c, &label, []string{"关闭（仅手动）", "15 秒", "30 秒", "1 分钟", "5 分钟"}).
+			Label(name + " 自动同步").Width(140)
+		if isel.Changed() {
+			if label == "关闭（仅手动）" {
+				*manual = true
+			} else {
+				*manual = false
+				*interval = intervalSeconds(label)
+			}
+			a.update()
+		}
+	})
+	if *enabled && *manual {
+		ui.Text(c, "自动同步已关闭：只有点“立即同步”时才会上传或删除。").
+			FontSize(12).TextColor(t.TextMuted)
+	}
 }
 
 func (a *app) syncInput(c *ui.Context, label, placeholder string, value *string, password bool) {
@@ -93,18 +114,9 @@ func syncProviderLabel(provider remote.Provider) string {
 	return "S3"
 }
 
-// syncProviderFromLabel turns the settings' choice back into a provider.
-func syncProviderFromLabel(label string) remote.Provider {
-	if label == syncHTTPLabel {
-		return remote.ProviderHTTP
-	}
-	return remote.ProviderS3
-}
-
 // serverSyncFields sets the address and token of a server of one's own.
-func (a *app) serverSyncFields(c *ui.Context) {
+func (a *app) serverSyncFields(c *ui.Context, s *remote.ServerSettings) {
 	t := c.Theme()
-	s := &a.cfg.Sync
 	ui.Column(c).Gap(6).Children(func() {
 		a.syncInput(c, "服务地址", "https://notes.example.com，可带路径前缀", &s.ServerURL, false)
 		ui.Column(c).Gap(3).Children(func() {
@@ -135,12 +147,18 @@ func (a *app) serverSyncFields(c *ui.Context) {
 				}
 			})
 		})
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "服务端程序").FontSize(12).TextColor(t.TextMuted)
+			ui.Box(c).Width(4)
+			ui.Text(c, swiftServerRepo).FontSize(12).TextColor(t.Accent).Underline().
+				Cursor(ui.CursorPointer).Selectable().Role(ui.RoleLink).
+				OnClick(func() { mygo.Shell.OpenExternal(swiftServerRepo) })
+		})
 	})
 }
 
-func (a *app) s3SyncFields(c *ui.Context) {
+func (a *app) s3SyncFields(c *ui.Context, s *remote.S3Settings) {
 	t := c.Theme()
-	s := &a.cfg.Sync
 	ui.Column(c).Gap(6).Children(func() {
 		ui.Column(c).Gap(3).Children(func() {
 			a.syncInput(c, "服务地址", "留空使用 Amazon S3；自建存储填 https://minio.example.com", &s.Endpoint, false)
@@ -207,61 +225,81 @@ func (a *app) s3SyncFields(c *ui.Context) {
 }
 
 func (a *app) syncStatus(c *ui.Context) {
+	provider := a.syncTabProvider()
+	if !a.syncRemoteEnabled(provider) {
+		return
+	}
 	t := c.Theme()
 	ui.Box(c).Height(1).Background(t.Border)
-	job := a.syncJob
+	job := a.syncJobFor(provider)
 	if job == nil {
 		ui.Text(c, "同步尚未启动，点“完成”后开始。").FontSize(12).TextColor(t.TextMuted)
-	} else {
-		st := job.engine.Status()
-		text := "等待首次同步"
-		if job.manual {
-			text = "仅手动同步，尚未同步"
-		}
-		switch {
-		case job.busy.Load() || st.Syncing:
-			text = "正在同步…"
-		case !st.LastSync.IsZero():
-			text = fmt.Sprintf("上次同步 %s · 上传 %d · 删除 %d · 远端 %d 个文件",
-				st.LastSync.Local().Format("01-02 15:04:05"), st.Uploaded, st.Deleted, st.Files)
-			if job.manual {
-				text += "（仅手动）"
-			}
-		}
-		description := st.Description
-		if job.manual {
-			description += " · 仅手动"
-		}
-		ui.Text(c, text).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, description).FontSize(11).TextColor(t.TextMuted).SingleLine()
+		return
 	}
+	st := job.engine.Status()
+	text := "等待首次同步"
+	if job.manual {
+		text = "仅手动同步，尚未同步"
+	}
+	switch {
+	case job.busy.Load() || st.Syncing:
+		text = "正在同步…"
+	case !st.LastSync.IsZero():
+		text = fmt.Sprintf("上次同步 %s · 上传 %d · 删除 %d · 远端 %d 个文件",
+			st.LastSync.Local().Format("01-02 15:04:05"), st.Uploaded, st.Deleted, st.Files)
+		if job.manual {
+			text += "（仅手动）"
+		}
+	}
+	description := st.Description
+	if job.manual {
+		description += " · 仅手动"
+	}
+	ui.Text(c, text).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(c, description).FontSize(11).TextColor(t.TextMuted).SingleLine()
 }
 
 // syncFooterButtons are the sync actions that stay visible below the
 // settings, outside the scrolling part.
 func (a *app) syncFooterButtons(c *ui.Context) {
-	if !a.cfg.Sync.Enabled {
+	provider := a.syncTabProvider()
+	if !a.syncRemoteEnabled(provider) {
+		return
+	}
+	if a.syncRestoring.Load() {
 		return
 	}
 	if ui.Button(c, "测试连接").Padding(3, 10).Clicked() {
-		a.testSync()
+		a.testSync(provider)
 		a.update()
 	}
 	if ui.PrimaryButton(c, "立即同步").Padding(3, 10).Clicked() {
 		if err := a.applySyncSettings(); err != nil {
-			a.syncNote.set(err.Error(), true)
-			a.syncNote.setResult(&syncResultState{
+			a.syncNoteFor(provider).set(err.Error(), true)
+			a.syncNoteFor(provider).setResult(&syncResultState{
 				Title:   "远端同步失败",
 				Message: "同步设置没有通过检查。",
 				Detail:  err.Error(),
 				Failed:  true,
 			})
-		} else if !a.syncNow() {
-			msg, _ := a.syncNote.get()
+		} else if !a.syncNow(provider) {
+			msg, _ := a.syncNoteFor(provider).get()
 			if msg == "" {
 				msg = "同步尚未启动。"
 			}
-			a.syncNote.setResult(&syncResultState{Title: "远端同步失败", Message: msg, Failed: true})
+			a.syncNoteFor(provider).setResult(&syncResultState{Title: "远端同步失败", Message: msg, Failed: true})
+		}
+		a.update()
+	}
+	if ui.Button(c, "从远端恢复…").Padding(3, 10).Clicked() {
+		name := syncProviderLabel(provider)
+		a.confirm = &confirmState{
+			Title:   "从远端恢复到本地",
+			Message: "会从" + name + "下载文档到当前空的文档目录。只适用于新电脑或空目录，不会覆盖已有文件。继续？",
+			OKLabel: "开始恢复",
+			OnOK: func() {
+				a.restoreFromRemote(provider)
+			},
 		}
 		a.update()
 	}

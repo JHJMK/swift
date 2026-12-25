@@ -8,11 +8,17 @@ export interface OpenPayload {
   fontSize: number;
   lineHeight: number;
   readableLineWidth: boolean;
+  /** indentMarks draws a dash on each leading space outside code blocks. */
+  indentMarks: boolean;
+  /** tabSize is how many spaces Tab indents, and how wide a literal tab is. */
+  tabSize: number;
   outlineOpen: boolean;
   outlineWidth: number;
   focusTitle?: boolean;
   savedAt: string;
   scrollTop: number;
+  /** scrollAnchor is the document position that was at the top of the page. */
+  scrollAnchor?: number;
   message?: string;
 }
 
@@ -25,6 +31,8 @@ export interface SettingsPayload {
   fontSize: number;
   lineHeight: number;
   readableLineWidth: boolean;
+  indentMarks: boolean;
+  tabSize: number;
 }
 
 export type CommandName =

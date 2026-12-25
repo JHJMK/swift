@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  codeSpanMarkup,
   findHTMLClose,
   htmlInlineStyle,
   parseHTMLTag,
@@ -62,4 +63,34 @@ test("inline tags map to classes and sanitized attributes", () => {
   assert.equal(htmlInlineStyle(image), null);
   const span = parseHTMLTag('<span style="color: blue">', 0)!;
   assert.equal(htmlInlineStyle(span)?.attributes.style, "color: blue");
+});
+
+test("finds the Yuque wrapper inside an inline code span", () => {
+  const span = '<font style="color:rgb(15, 17, 21);background-color:rgb(235, 238, 242);">spec.nodeName</font>';
+  const markup = codeSpanMarkup(span);
+  assert.ok(markup);
+  assert.deepEqual(markup.hidden, [
+    [0, 73],
+    [86, 93],
+  ]);
+  assert.equal(markup.bold, null);
+});
+
+test("reads a bold Yuque code span as bold text", () => {
+  const span = '**<font style="color:rgb(15, 17, 21);">List-Watch</font>**';
+  const markup = codeSpanMarkup(span);
+  assert.ok(markup);
+  assert.deepEqual(markup.hidden, [
+    [2, 39],
+    [49, 56],
+    [0, 2],
+    [56, 58],
+  ]);
+  assert.deepEqual(markup.bold, [2, 56]);
+});
+
+test("leaves ordinary code alone", () => {
+  assert.equal(codeSpanMarkup("normal"), null);
+  assert.equal(codeSpanMarkup("**kwargs"), null);
+  assert.equal(codeSpanMarkup("<font color=red>x</font>"), null);
 });

@@ -8,9 +8,11 @@ export interface BlockInfo {
   level: number;
 }
 
-/** readBlockLine splits a line into its indent and one block prefix. */
+/** readBlockLine splits a line into its indent and one block prefix. An
+ * ordered item may be numbered (`1.`) or lettered (`a.`), the latter as
+ * Yuque writes it. */
 export function readBlockLine(text: string): BlockInfo {
-  const match = /^(\s*)(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+)/.exec(text);
+  const match = /^(\s*)(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+|[a-z][.)][ \t]+)/.exec(text);
   if (!match) {
     const indent = /^\s*/.exec(text)?.[0] ?? "";
     return { indent, prefix: "", content: text.slice(indent.length), kind: "paragraph", level: 0 };
@@ -85,23 +87,43 @@ export function transformBlockLines(
   });
 }
 
-/** Ordered list line parts: indentation, number, delimiter, gap, content. */
+/** Ordered list line parts: indentation, ordinal, delimiter, gap, content. */
 export interface OrderedLine {
   indent: string;
+  /** The item's ordinal, counting from 1; `a` is 1 in an alpha list. */
   number: number;
+  /** Whether the marker is a number or a letter. */
+  style: OrderedStyle;
   delimiter: string;
   gap: string;
   content: string;
 }
 
-const orderedLine = /^(\s*)(\d{1,9})([.)])(\s+)(.*)$/;
+/** OrderedStyle is how an ordered list labels its items. */
+export type OrderedStyle = "decimal" | "alpha";
+
+const orderedLine = /^(\s*)(\d{1,9}|[a-z])([.)])(\s+)(.*)$/;
+
+/** alphaLabel is the letter of item n: 1 is a, 27 is a again. */
+export function alphaLabel(n: number): string {
+  const index = ((Math.trunc(n) - 1) % 26 + 26) % 26;
+  return String.fromCharCode(97 + index);
+}
+
+/** orderedLabel is the marker text of item n in a style. */
+export function orderedLabel(n: number, style: OrderedStyle): string {
+  return style === "alpha" ? alphaLabel(n) : String(n);
+}
 
 export function parseOrderedLine(text: string): OrderedLine | null {
   const match = orderedLine.exec(text);
   if (!match) return null;
+  const raw = match[2];
+  const alpha = raw.length === 1 && raw >= "a" && raw <= "z";
   return {
     indent: match[1],
-    number: Number(match[2]),
+    number: alpha ? raw.charCodeAt(0) - 96 : Number(raw),
+    style: alpha ? "alpha" : "decimal",
     delimiter: match[3],
     gap: match[4],
     content: match[5],
@@ -112,23 +134,26 @@ export function parseOrderedLine(text: string): OrderedLine | null {
  * renumberOrderedFrom renumbers the ordered item at index and the items
  * after it at the same indentation, starting at start. The items before
  * index keep their numbers: changing 3 in 1 2 3 4 5 to 1 makes it
- * 1 2 1 2 3.
+ * 1 2 1 2 3. The items keep the style of the one at index unless style
+ * asks for another.
  */
 export function renumberOrderedFrom(
   lines: readonly string[],
   index: number,
   start: number,
+  style?: OrderedStyle,
 ): string[] {
   const first = parseOrderedLine(lines[index] ?? "");
   if (!first) return [...lines];
   const indent = first.indent.length;
+  const useStyle = style ?? first.style;
   const number = Math.max(1, Math.min(999999999, Math.trunc(start)));
   let next = number;
   const out = [...lines];
   for (let i = index; i < out.length; i++) {
     const item = parseOrderedLine(out[i]);
     if (!item || item.indent.length !== indent) break;
-    out[i] = `${item.indent}${next}${item.delimiter}${item.gap}${item.content}`;
+    out[i] = `${item.indent}${orderedLabel(next, useStyle)}${item.delimiter}${item.gap}${item.content}`;
     next++;
   }
   return out;

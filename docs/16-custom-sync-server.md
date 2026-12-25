@@ -2,13 +2,13 @@
 
 [返回教程目录](README.md) · [返回项目主页](../README.md)
 
-除了 S3，Swift 还可以把文档目录单向镜像到一台自己的服务器。这个页面是服务端需要实现的全部接口；客户端部分 Swift 已经内置。
+除了 S3，Swift 还可以把文档目录单向镜像到一台自己的服务器。这个页面是服务端需要实现的全部接口；客户端部分 Swift 已经内置，配套的 go-zero 服务端 [`swift-server`](https://github.com/JHJMK/swift-server) 已实现本协议并提供一键安装脚本。
 
-> 协议版本：`/v1`。服务端只需要实现下面四个请求，不需要分片、列表、签名或 WebSocket。
+> 协议版本：`/v1`。服务端实现下面四个同步请求，以及「从远端恢复」用的两个只读请求；不需要分片、签名或 WebSocket。
 
 ## 1. 地址与鉴权
 
-在 Swift 设置 > 远端同步 > 类型选「自建服务」，填写**服务地址**，例如：
+在 Swift 设置 > 远端同步 里切到「自建服务」子 tab，打开「启用」，填写**服务地址**，例如：
 
 ```text
 https://notes.example.com
@@ -37,6 +37,8 @@ Authorization: Bearer <访问令牌>
 | `DELETE` | `/v1/files/{path}` | 无 | 2xx，或 404 |
 | `PUT` | `/v1/probe/{id}` | `ok` | 2xx |
 | `DELETE` | `/v1/probe/{id}` | 无 | 2xx，或 404 |
+| `GET` | `/v1/index` | 无 | 2xx，JSON 文件清单 |
+| `GET` | `/v1/files/{path}` | 无 | 2xx，文件原始字节 |
 
 ### 2.1 上传文件
 
@@ -74,6 +76,24 @@ ok
 ```
 
 随后 Swift 会 `DELETE` 同一个路径。两步都成功才算「连接成功」。`probe` 对象不要和用户文件混在一起，建议存到单独的目录或直接丢弃。
+
+### 2.4 恢复用的文件清单
+
+```http
+GET /v1/index
+Authorization: Bearer <token>
+```
+
+成功时返回 `{"files":[{"path":"知识库/文档.md","size":1234,"mtime":1735000000000000000}]}`：只列 `files/` 下的普通文件，按 `path` 排序。`mtime` 是 Unix 纳秒；`size` 为字节数。Swift 只在空文档目录中点击「从远端恢复…」时读取它，普通同步不会请求。
+
+### 2.5 恢复用的下载
+
+```http
+GET /v1/files/我的知识库/文档.md
+Authorization: Bearer <token>
+```
+
+成功返回文件的原始字节（`200`），不存在返回 `404`，非法路径返回 `400`；不修改文件和历史版本。Swift 在「从远端恢复」时逐个下载，再写入本地同步基线。
 
 ## 3. 状态码与重试
 
@@ -146,20 +166,36 @@ curl -i -X DELETE "$BASE/v1/probe/probe-test" \
 
 四条都返回 2xx（删除 404 也可以），就可以回到 Swift：
 
-1. 设置 > 远端同步 > 类型选「自建服务」；
+1. 设置 > 远端同步，切到「自建服务」子 tab，打开「启用」；
 2. 填服务地址和令牌；
-3. 点「测试连接」；
-4. 点「立即同步」或「完成」。
+3. 点这个 tab 下的「测试连接」；
+4. 点「立即同步」（只同步自建服务）或「完成」。
 
-## 8. 与 S3 的区别
+## 8. 用 swift-server 快速部署
+
+配套的 [`swift-server`](https://github.com/JHJMK/swift-server) 用 go-zero 实现了本页的全部接口，主要面向 Linux。它在安装时要求指定一个存储目录，提供交互式的一键安装脚本，并自动配置 systemd 或 OpenRC 后台服务：
+
+```sh
+git clone https://github.com/JHJMK/swift-server.git
+cd swift-server
+sudo ./install.sh
+```
+
+安装向导会询问存储目录（默认 `/var/lib/swift-sync`）、监听地址（默认 `127.0.0.1:8080`）、访问令牌（留空会自动生成随机令牌）和可选的只读网页版（默认关闭，可以设置账号密码也可以不设）。完成后输出服务地址、令牌和 Swift 设置步骤。
+
+配置在 `/etc/swift-sync/config.yaml`，同步的文件保存在 `<存储目录>/files/`，可选的历史版本在 `<存储目录>/history/`。如果要从其他设备访问，请按 `swift-server` 的 README 用 HTTPS 反向代理转发，并在 Swift 里填写反向代理后的地址和同一个访问令牌。
+
+开启只读网页版后，用浏览器访问 `http://<服务地址>/web/` 可以浏览并用 Markdown 渲染阅读已同步的文档。页面没有编辑和写入入口，不改变 `files/`，也不会产生网页编辑与本地同步的冲突。`swift-server` 的 README 有安装开关、账号密码和环境变量的完整说明。
+
+## 9. 与 S3 的区别
 
 | | S3 | 自建服务 |
 | --- | --- | --- |
 | 鉴权 | AWS Signature V4 | 可选 Bearer Token |
 | 上传 | PUT object | PUT `/v1/files/…` |
 | 删除 | DELETE object | DELETE `/v1/files/…` |
-| 列表 / 下载 | 客户端不用 | 客户端不用（可按需扩展） |
+| 列表 / 下载 | 用于从远端恢复到新电脑 | `/v1/index` + `GET /v1/files/{path}`，用于从远端恢复 |
 | 分享 PDF | 支持 | 暂不支持，分享只走 S3 |
-| 改动 Swift | 不需要 | 已内置，选择类型即可 |
+| 改动 Swift | 不需要 | 已内置，打开「自建服务」的开关即可 |
 
-> 自建服务目前只用于**单向备份**。Swift 不会从服务端拉取内容；如果要做双向同步或多端编辑，需要另外设计冲突处理，不能只靠这套接口。
+> 普通同步仍是单向的：Swift 不会在日常同步中从服务端拉取内容，新电脑只能在空目录里显式「从远端恢复…」。网页版只读，不能编辑。如果要做双向同步或多端编辑，需要另外设计冲突处理。

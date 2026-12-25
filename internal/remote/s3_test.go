@@ -97,9 +97,8 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newTestS3Store(t *testing.T, server *httptest.Server) *S3Store {
 	t.Helper()
-	store, err := NewS3Store(Settings{
+	store, err := NewS3Store(S3Settings{
 		Enabled:   true,
-		Provider:  ProviderS3,
 		Endpoint:  server.URL,
 		Region:    "us-east-1",
 		Bucket:    "notes",
@@ -205,8 +204,8 @@ func TestS3ErrorStatus(t *testing.T) {
 // The object URL follows the path style, the virtual-host style and the
 // escaping S3 signs.
 func TestS3ObjectURL(t *testing.T) {
-	pathStore, err := NewS3Store(Settings{
-		Enabled: true, Provider: ProviderS3,
+	pathStore, err := NewS3Store(S3Settings{
+		Enabled:  true,
 		Endpoint: "https://minio.example.com/base", Bucket: "notes",
 		Prefix: "vault", AccessKey: "a", SecretKey: "s", PathStyle: true,
 	})
@@ -228,8 +227,8 @@ func TestS3ObjectURL(t *testing.T) {
 		t.Fatalf("escaped key URL is\n%s\nwant\n%s", got, want)
 	}
 
-	hostStore, err := NewS3Store(Settings{
-		Enabled: true, Provider: ProviderS3,
+	hostStore, err := NewS3Store(S3Settings{
+		Enabled:  true,
 		Endpoint: "https://s3.example.com", Bucket: "notes",
 		Prefix: "vault", AccessKey: "a", SecretKey: "s",
 	})

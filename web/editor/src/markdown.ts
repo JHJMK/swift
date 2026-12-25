@@ -216,6 +216,103 @@ export interface TableBlock {
   header: string[];
   align: Array<"left" | "center" | "right" | "default">;
   rows: string[][];
+  /** Column widths in pixels; 0 or missing means automatic. */
+  widths?: number[];
+  /** Row heights in pixels, the header first; 0 or missing means automatic. */
+  heights?: number[];
+  /** Display toggles, as the table's 表格设置 menu sets them. */
+  opts?: TableOpts;
+  /** Per-cell background colour, header row first; "" means none. */
+  bg?: string[][];
+}
+
+export interface TableOpts {
+  /** Show the first row as a header (行标题). */
+  headerRow: boolean;
+  /** Show the first column as a header (列标题). */
+  headerCol: boolean;
+  /** Zebra stripes on alternate rows (条纹样式). */
+  stripes: boolean;
+  /** Hide the grid lines (隐藏表格线). */
+  hideLines: boolean;
+}
+
+export const DEFAULT_TABLE_OPTS: TableOpts = {
+  headerRow: true,
+  headerCol: false,
+  stripes: true,
+  hideLines: false,
+};
+
+/** The cell background palette, in the order the picker shows it: a row
+ * of tints then a row of solids; "" is "no colour". */
+export const TABLE_PALETTE: Array<{ value: string; label: string }> = [
+  { value: "", label: "无" },
+  { value: "#f2f3f5", label: "浅灰" },
+  { value: "#fbdce0", label: "浅粉" },
+  { value: "#fbe3d5", label: "浅橙" },
+  { value: "#fdf3d0", label: "浅黄" },
+  { value: "#d9f2e5", label: "浅绿" },
+  { value: "#d8e9fb", label: "浅蓝" },
+  { value: "#e6e0f8", label: "浅紫" },
+  { value: "#dcdfe3", label: "灰" },
+  { value: "#a8abb2", label: "深灰" },
+  { value: "#f07676", label: "红" },
+  { value: "#f59a4a", label: "橙" },
+  { value: "#f7c04a", label: "黄" },
+  { value: "#4cc38a", label: "绿" },
+  { value: "#5aa2f7", label: "蓝" },
+  { value: "#a06bf5", label: "紫" },
+];
+
+/** The line a sized table carries right after its last row, so the sizes
+ * stay with the document and every other Markdown tool ignores it. */
+const TABLE_SIZE_RE = /^\s*<!--\s*swift-table:\s*(.*?)\s*-->\s*$/;
+
+/** parseTableSizes reads the `cols=…; rows=…; opts=…; bg=…` comment of a
+ * sized table, or null when the line is not one. */
+function parseTableSizes(line: string): {
+  widths: number[];
+  heights: number[];
+  opts?: TableOpts;
+  bg?: string[][];
+} | null {
+  const m = TABLE_SIZE_RE.exec(line);
+  if (!m) return null;
+  let widths: number[] = [];
+  let heights: number[] = [];
+  let opts: TableOpts | undefined;
+  let bg: string[][] | undefined;
+  for (const part of m[1].split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim().toLowerCase();
+    const raw = part.slice(eq + 1);
+    if (key === "cols" || key === "rows") {
+      const values = raw.split(",").map((v) => {
+        const n = Number.parseInt(v.trim(), 10);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+      });
+      if (key === "cols") widths = values;
+      else heights = values;
+    } else if (key === "opts") {
+      const flags = new Set(raw.split(",").map((v) => v.trim()));
+      opts = {
+        headerRow: flags.has("hr"),
+        headerCol: flags.has("hc"),
+        stripes: flags.has("st"),
+        hideLines: flags.has("hl"),
+      };
+    } else if (key === "bg") {
+      bg = raw.split("/").map((row) =>
+        row.split(",").map((v) => {
+          const i = Number.parseInt(v.trim(), 10);
+          return TABLE_PALETTE[i]?.value ?? "";
+        }),
+      );
+    }
+  }
+  return { widths, heights, opts, bg };
 }
 
 /** isTableDelim reports a table's delimiter row without a regex that
@@ -285,7 +382,21 @@ export function parseTables(lines: string[], fences: Fence[]): TableBlock[] {
       rows.push(splitRow(lines[j]));
       j++;
     }
-    out.push({ fromLine: i, toLine: j - 1, header, align, rows });
+    const block: TableBlock = { fromLine: i, toLine: j - 1, header, align, rows };
+    const sizes = j < lines.length ? parseTableSizes(lines[j]) : null;
+    if (sizes) {
+      let width = Math.max(header.length, align.length);
+      for (const row of rows) width = Math.max(width, row.length);
+      block.widths = Array.from({ length: width }, (_, c) => sizes.widths[c] ?? 0);
+      block.heights = Array.from({ length: rows.length + 1 }, (_, r) => sizes.heights[r] ?? 0);
+      if (sizes.opts) block.opts = sizes.opts;
+      if (sizes.bg) block.bg = sizes.bg;
+      // The size line belongs to the block: the table widget hides it
+      // along with the pipe source, and edits rewrite it in place.
+      block.toLine = j;
+      j++;
+    }
+    out.push(block);
     i = j - 1;
   }
   return out;
@@ -311,6 +422,37 @@ export function tableMarkdown(table: TableBlock, indent = ""): string {
     const cells = Array.from({ length: width }, (_, i) => cell(row[i] ?? ""));
     lines.push(`${indent}| ${cells.join(" | ")} |`);
   }
+  const widths = Array.from({ length: width }, (_, i) => Math.max(0, Math.round(table.widths?.[i] ?? 0)));
+  const heights = Array.from({ length: table.rows.length + 1 }, (_, i) =>
+    Math.max(0, Math.round(table.heights?.[i] ?? 0)),
+  );
+  const opts = table.opts ?? DEFAULT_TABLE_OPTS;
+  const flags = [
+    opts.headerRow ? "hr" : "",
+    opts.headerCol ? "hc" : "",
+    opts.stripes ? "st" : "",
+    opts.hideLines ? "hl" : "",
+  ].filter(Boolean);
+  const optsChanged =
+    opts.headerRow !== DEFAULT_TABLE_OPTS.headerRow ||
+    opts.headerCol !== DEFAULT_TABLE_OPTS.headerCol ||
+    opts.stripes !== DEFAULT_TABLE_OPTS.stripes ||
+    opts.hideLines !== DEFAULT_TABLE_OPTS.hideLines;
+  const bgRows = table.rows.length + 1;
+  const bg = Array.from({ length: bgRows }, (_, r) =>
+    Array.from({ length: width }, (_, c) => {
+      const v = table.bg?.[r]?.[c] ?? "";
+      const i = TABLE_PALETTE.findIndex((p) => p.value === v);
+      return i > 0 ? String(i) : "0";
+    }).join(","),
+  );
+  const bgChanged = bg.some((row) => row.split(",").some((v) => v !== "0"));
+  if (widths.some((v) => v > 0) || heights.some((v) => v > 0) || optsChanged || bgChanged) {
+    const parts = [`cols=${widths.join(",")}`, `rows=${heights.join(",")}`];
+    if (optsChanged) parts.push(`opts=${flags.join(",")}`);
+    if (bgChanged) parts.push(`bg=${bg.join("/")}`);
+    lines.push(`${indent}<!-- swift-table: ${parts.join("; ")} -->`);
+  }
   return lines.join("\n");
 }
 
@@ -324,6 +466,17 @@ export function tableOnly(lines: string[], fences: Fence[]): TableBlock | null {
   while (last >= 0 && lines[last].trim() === "") last--;
   if (first < 0 || last < 0) return null;
   return tables[0].fromLine === first && tables[0].toLine === last ? tables[0] : null;
+}
+
+/** imageSize splits the part of an image reference after `|` into a
+ * caption and a width: `![[a.png|300]]` is 300 pixels wide,
+ * `![[a.png|50%]]` half the page, and `![[a.png|图注]]` a caption. */
+export function imageSize(alias: string): { alt: string; width: string } {
+  const value = alias.trim();
+  if (/^\d{1,5}%$/.test(value) || /^\d{1,5}$/.test(value)) {
+    return { alt: "", width: value };
+  }
+  return { alt: value, width: "" };
 }
 
 /** outlineHeadings lists ATX headings outside code blocks. */
@@ -347,6 +500,18 @@ export function outlineHeadings(lines: string[], fences: Fence[]): OutlineHeadin
     offset += lines[i].length + 1;
   }
   return out;
+}
+
+/** outlineIndexAt is the heading the position is in: the last one that
+ * starts at or before it, or -1 for a page without headings. */
+export function outlineIndexAt(headings: OutlineHeading[], pos: number): number {
+  if (headings.length === 0) return -1;
+  let active = 0;
+  for (let i = 0; i < headings.length; i++) {
+    if (headings[i].offset <= pos) active = i;
+    else break;
+  }
+  return active;
 }
 
 /** countWords counts Han characters and runs of Latin letters or digits. */
@@ -376,5 +541,15 @@ export function countWords(text: string): number {
 
 /** countCharacters is Obsidian's character count: every code point. */
 export function countCharacters(text: string): number {
-  return Array.from(text).length;
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // A surrogate pair is one character; count it once.
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    count++;
+  }
+  return count;
 }

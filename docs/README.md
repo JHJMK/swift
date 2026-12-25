@@ -36,6 +36,7 @@
 | 把文档镜像到 S3 或自建服务 | [12 远端同步](12-remote-sync.md) |
 | 把一篇文档导出成 PDF 分享给别人 | [12 远端同步](12-remote-sync.md#11-分享文档pdf) |
 | 自己写一个同步后端 | [16 自建同步服务接口](16-custom-sync-server.md) |
+| 部署配套的自建同步服务端 | [`swift-server`](https://github.com/JHJMK/swift-server) |
 | 迁移文档目录、备份数据、查看日志和配置 | [13 设置与数据](13-settings-and-data.md) |
 | 查快捷键、斜杠命令和效率技巧 | [14 快捷键与技巧](14-shortcuts.md) |
 | 遇到问题 | [15 常见问题](15-faq.md) |
@@ -72,11 +73,5 @@
 - 本教程以当前默认的 **Web 编辑器**（实时预览）为主。极少数系统缺少 WebView 时，Swift 会回退到内置的原生编辑器，部分菜单位置会不同，文中会单独说明。
 
 ## 开发者文档
-
-`docs/superpowers/` 下保留了部分功能的设计与实现计划，面向开发者：
-
-- [Lakebook 归档导入设计](superpowers/specs/2026-11-07-lakebook-import-design.md)
-- [可调整侧栏宽度设计](superpowers/specs/2026-11-08-resizable-panels-design.md)
-- [本地诊断日志设计](superpowers/specs/2026-11-09-local-diagnostics-logging-design.md)
 
 项目结构、构建命令和测试方式见[项目主页](../README.md#开发)。

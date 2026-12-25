@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -68,10 +69,12 @@ func TestShareRecords(t *testing.T) {
 func TestShareLink(t *testing.T) {
 	a, _, rel := newTestApp(t)
 	a.cfg.Sync = remote.Settings{
-		Enabled: true, Provider: remote.ProviderS3,
-		Endpoint: "https://s3.bitiful.net", Region: "cn-east-1",
-		Bucket: "notes", ShareBucket: "public", SharePrefix: "share",
-		AccessKey: "key", SecretKey: "secret",
+		S3: remote.S3Settings{
+			Enabled:  true,
+			Endpoint: "https://s3.bitiful.net", Region: "cn-east-1",
+			Bucket: "notes", ShareBucket: "public", SharePrefix: "share",
+			AccessKey: "key", SecretKey: "secret",
+		},
 	}
 	link, err := a.shareLink(shareRecord{Rel: rel, ID: "abc", Title: "开始"})
 	if err != nil {
@@ -109,9 +112,13 @@ func TestShareLink(t *testing.T) {
 func TestSharePDFName(t *testing.T) {
 	cases := []struct{ title, want string }{
 		{"项目计划", "项目计划.pdf"},
-		{"a/b:c*?", "a-b-c--.pdf"},
 		{"  ", "未命名.pdf"},
 		{"...", "未命名.pdf"},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, struct{ title, want string }{"a/b:c*?", "a-b-c--.pdf"})
+	} else {
+		cases = append(cases, struct{ title, want string }{"a/b:c*?", "a-b:c*?.pdf"})
 	}
 	for _, c := range cases {
 		if got := sharePDFName(c.title); got != c.want {
@@ -145,11 +152,12 @@ func TestCheckSharePublic(t *testing.T) {
 func TestSettingsShareBucketField(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.cfg.Sync = remote.Settings{
-		Enabled:   true,
-		Provider:  remote.ProviderS3,
-		Bucket:    "notes",
-		AccessKey: "key",
-		SecretKey: "secret",
+		S3: remote.S3Settings{
+			Enabled:   true,
+			Bucket:    "notes",
+			AccessKey: "key",
+			SecretKey: "secret",
+		},
 	}
 	tt := ui.NewTester(a.view, 1180, 760)
 	if err := tt.Click("设置"); err != nil {

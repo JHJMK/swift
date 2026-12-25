@@ -65,6 +65,38 @@ func TestGlobalPageSettingsAndDocumentOverride(t *testing.T) {
 	}
 }
 
+// The indent marks and the Tab width are editor settings: they are kept
+// in the config, clamped to what the settings offer, and sent to the page.
+func TestEditorIndentSettings(t *testing.T) {
+	a, _, rel := newTestApp(t)
+	if !a.showIndentMarks() || a.tabSize() != defaultTabSize {
+		t.Fatalf("defaults are marks=%v tab=%d", a.showIndentMarks(), a.tabSize())
+	}
+	if err := a.saveIndentMarks(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.saveTabSize(maxTabSize + 42); err != nil {
+		t.Fatal(err)
+	}
+	if a.showIndentMarks() {
+		t.Fatal("indent marks are hidden but still show")
+	}
+	if got := a.tabSize(); got != maxTabSize {
+		t.Fatalf("tab size = %d, want %d", got, maxTabSize)
+	}
+	cfg := loadConfig()
+	if !cfg.HideIndentMarks || cfg.TabSize != maxTabSize {
+		t.Fatalf("saved config = %+v", cfg)
+	}
+
+	// A page that opens now is told the same.
+	a.openDoc(rel)
+	payload := a.webOpenPayload()
+	if payload.IndentMarks || payload.TabSize != maxTabSize {
+		t.Fatalf("open payload = %+v", payload)
+	}
+}
+
 // The settings page shows the global display defaults, and the page
 // settings window says whether the document follows them.
 func TestPageSettingsUI(t *testing.T) {
@@ -76,6 +108,23 @@ func TestPageSettingsUI(t *testing.T) {
 	if !tt.HasText("文档显示") || !tt.HasText("单独设置过行距或字号的文档会覆盖全局默认。") ||
 		!tt.HasText("打开文档时") {
 		t.Fatalf("global page settings missing: %q", tt.Texts())
+	}
+	if !tt.HasText("缩进标记") || !tt.HasText("Tab 宽度") {
+		t.Fatalf("editor settings missing: %q", tt.Texts())
+	}
+	if err := tt.Click("隐藏"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.showIndentMarks() {
+		t.Fatal("hiding the indent marks did not save")
+	}
+	if err := tt.Click("4 空格"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.tabSize() != 4 {
+		t.Fatalf("Tab width = %d, want 4", a.tabSize())
 	}
 	if err := tt.Click("完成"); err != nil {
 		t.Fatal(err)

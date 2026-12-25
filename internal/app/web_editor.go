@@ -37,11 +37,14 @@ type webEditorOpen struct {
 	FontSize          float32 `json:"fontSize"`
 	LineHeight        float32 `json:"lineHeight"`
 	ReadableLineWidth bool    `json:"readableLineWidth"`
+	IndentMarks       bool    `json:"indentMarks"`
+	TabSize           int     `json:"tabSize"`
 	OutlineOpen       bool    `json:"outlineOpen"`
 	OutlineWidth      float32 `json:"outlineWidth"`
 	FocusTitle        bool    `json:"focusTitle,omitempty"`
 	SavedAt           string  `json:"savedAt"`
 	ScrollTop         float64 `json:"scrollTop"`
+	ScrollAnchor      int     `json:"scrollAnchor,omitempty"`
 }
 
 type webEditorStatus struct {
@@ -53,6 +56,8 @@ type webEditorSettings struct {
 	FontSize          float32 `json:"fontSize"`
 	LineHeight        float32 `json:"lineHeight"`
 	ReadableLineWidth bool    `json:"readableLineWidth"`
+	IndentMarks       bool    `json:"indentMarks"`
+	TabSize           int     `json:"tabSize"`
 }
 
 type webEditorCommand struct {
@@ -125,8 +130,9 @@ func (s *webEditorService) Changed(_ context.Context, id, markdown string) {
 
 // Scroll stores the page's scroll position in memory. It is written with
 // the rest of the navigation state when the document or window changes.
-func (s *webEditorService) Scroll(_ context.Context, id string, scrollTop float64) {
-	mygo.RunOnMain(func() { s.a.webScroll(id, scrollTop) })
+// anchor is the document position at the top of the viewport.
+func (s *webEditorService) Scroll(_ context.Context, id string, scrollTop float64, anchor int) {
+	mygo.RunOnMain(func() { s.a.webScroll(id, scrollTop, anchor) })
 }
 
 // Rename renames the open document, or gives the quick note its title.
@@ -329,11 +335,14 @@ func (a *app) webOpenPayload() webEditorOpen {
 		FontSize:          fontSize,
 		LineHeight:        lineHeight,
 		ReadableLineWidth: a.narrowMode,
+		IndentMarks:       a.showIndentMarks(),
+		TabSize:           a.tabSize(),
 		OutlineOpen:       a.outlineOpen,
 		OutlineWidth:      a.outlineWidth(),
 		FocusTitle:        untitledTitle(doc.Title) && doc.TitleDraft == "" && !doc.ReadOnly && !a.previewMode,
 		SavedAt:           savedAt,
 		ScrollTop:         doc.ScrollTop,
+		ScrollAnchor:      doc.ScrollAnchor,
 	}
 }
 
@@ -353,6 +362,8 @@ func (a *app) sendWebSettings() {
 		FontSize:          fontSize,
 		LineHeight:        lineHeight,
 		ReadableLineWidth: a.narrowMode,
+		IndentMarks:       a.showIndentMarks(),
+		TabSize:           a.tabSize(),
 	})
 }
 
@@ -418,7 +429,7 @@ func (a *app) webChanged(id, markdown string) {
 	a.markDocDirty()
 }
 
-func (a *app) webScroll(id string, scrollTop float64) {
+func (a *app) webScroll(id string, scrollTop float64, anchor int) {
 	if a.vault == nil || id == "" || id == "note" {
 		return
 	}
@@ -428,18 +439,29 @@ func (a *app) webScroll(id string, scrollTop float64) {
 	}
 	kb := topRel(id)
 	nav := a.vault.NavigationFor(kb)
-	// A late message from the document that just closed must not replace
-	// the record of the document now shown in its knowledge base.
-	if nav.Doc != id {
-		return
+	changed := false
+	if nav.Doc == id {
+		if nav.ScrollTop != scrollTop {
+			a.vault.SetNavigation(kb, id, scrollTop)
+			changed = true
+		}
+	} else if nav.Scrolls[id] != scrollTop {
+		// A late message from the document that just closed still belongs
+		// to that document: remember where it was left without touching
+		// the document now shown, so going back to it resumes there.
+		a.vault.RememberScroll(kb, id, scrollTop)
+		changed = true
 	}
-	if nav.ScrollTop == scrollTop {
-		return
+	if a.vault.AnchorFor(kb, id) != anchor {
+		a.vault.SetAnchor(kb, id, anchor)
+		changed = true
 	}
-	a.vault.SetNavigation(kb, id, scrollTop)
-	a.saveNavigation()
+	if changed {
+		a.saveNavigation()
+	}
 	if a.doc != nil && a.doc.Rel == id {
-		a.doc.ScrollTop = a.vault.NavigationFor(kb).ScrollTop
+		a.doc.ScrollTop = scrollTop
+		a.doc.ScrollAnchor = anchor
 	}
 }
 

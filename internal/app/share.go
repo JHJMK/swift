@@ -176,7 +176,7 @@ func newShareID() string {
 
 // shareConfigured reports whether a document can be shared at all.
 func (a *app) shareConfigured() bool {
-	return a.cfg != nil && a.cfg.Sync.Provider == remote.ProviderS3 && a.cfg.Sync.ShareBucket != ""
+	return a.cfg != nil && a.cfg.Sync.S3.ShareBucket != ""
 }
 
 // openShareDialog shows the share popup of the open document.
@@ -210,12 +210,12 @@ func (a *app) openShareDialog() {
 
 // shareLink builds the link of rec from the current settings.
 func (a *app) shareLink(rec shareRecord) (string, error) {
-	return shareLinkFor(a.cfg.Sync, rec)
+	return shareLinkFor(a.cfg.Sync.S3, rec)
 }
 
 // shareLinkFor builds the link of rec: its public address for a permanent
 // share, or a signed one that stops working at its expiry.
-func shareLinkFor(settings remote.Settings, rec shareRecord) (string, error) {
+func shareLinkFor(settings remote.S3Settings, rec shareRecord) (string, error) {
 	settings = settings.Normalized()
 	store, err := settings.ShareStore()
 	if err != nil {
@@ -244,7 +244,7 @@ func (a *app) createShare() {
 	}
 	// The settings are read here, on the main thread; the upload below
 	// must not touch the config the settings window edits.
-	settings := a.cfg.Sync
+	settings := a.cfg.Sync.S3
 	store, err := settings.ShareStore()
 	if err != nil {
 		d.err = err.Error()
@@ -358,7 +358,7 @@ func (a *app) revokeShare() {
 		return
 	}
 	rec := *d.record
-	store, err := a.cfg.Sync.ShareStore()
+	store, err := a.cfg.Sync.S3.ShareStore()
 	if err != nil {
 		d.err = err.Error()
 		a.update()
@@ -398,7 +398,7 @@ func (a *app) revokeShare() {
 // deleteShareObject removes a PDF in the background, for a share that has
 // expired or is being forgotten.
 func (a *app) deleteShareObject(rec shareRecord) {
-	store, err := a.cfg.Sync.ShareStore()
+	store, err := a.cfg.Sync.S3.ShareStore()
 	if err != nil {
 		return
 	}
@@ -425,7 +425,7 @@ func (a *app) pruneShares() {
 	if len(expired) == 0 {
 		return
 	}
-	store, err := a.cfg.Sync.ShareStore()
+	store, err := a.cfg.Sync.S3.ShareStore()
 	if err != nil {
 		return
 	}

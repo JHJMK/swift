@@ -1,14 +1,12 @@
 package app
 
 import (
-	"bytes"
-	"image"
-	"image/color"
-	"image/png"
 	"log"
 	"runtime"
 
 	"github.com/egoist/mygo"
+
+	"swift/internal/app/icon"
 )
 
 // setupTray adds the menu bar or notification area icon that keeps Swift
@@ -29,7 +27,7 @@ func (a *app) setupTray() {
 	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             "main",
-		Icon:           trayIcon(),
+		Icon:           icon.TrayPNG,
 		IconIsTemplate: true,
 		ToolTip:        "Swift",
 		Menu:           menu,
@@ -56,41 +54,6 @@ func (a *app) showFromBackground() {
 		mygo.App.Show()
 	}
 	a.win.Show()
-}
-
-// trayIcon draws a small book, as a template image the system tints for
-// its menu bar or taskbar.
-func trayIcon() []byte {
-	const size = 64
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	ink := color.NRGBA{A: 255}
-	draw := func(x, y int) {
-		if x >= 0 && x < size && y >= 0 && y < size {
-			img.SetNRGBA(x, y, ink)
-		}
-	}
-	fill := func(x0, y0, x1, y1 int) {
-		for y := y0; y <= y1; y++ {
-			for x := x0; x <= x1; x++ {
-				draw(x, y)
-			}
-		}
-	}
-	// The covers' outline.
-	fill(12, 10, 51, 13)
-	fill(12, 52, 51, 55)
-	fill(10, 13, 13, 52)
-	fill(51, 13, 54, 52)
-	// The spine and the lines on the page.
-	fill(21, 15, 23, 52)
-	fill(29, 23, 47, 23)
-	fill(29, 33, 47, 33)
-	fill(29, 43, 41, 43)
-	var b bytes.Buffer
-	if err := png.Encode(&b, img); err != nil {
-		return nil
-	}
-	return b.Bytes()
 }
 
 // prepareQuit flushes the open page and the mirror once, before the

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,6 +32,9 @@ type docState struct {
 	Dirty     bool
 	MTime     time.Time
 	ScrollTop float64
+	// ScrollAnchor is the document position at the top of the viewport,
+	// kept with ScrollTop so the same text comes back after a reopen.
+	ScrollAnchor int
 
 	// Markdown is the text the web editor holds, the authoritative text
 	// while Web is set. The native rich text model is parsed from it only
@@ -234,13 +238,30 @@ type app struct {
 	lastTitle string
 	errMsg    string
 
-	// syncJob mirrors the vault to the remote while it runs, and
-	// syncNote is the message the sync settings show.
-	syncJob *syncJob
-	// testSyncStore, when set by tests, is the store the mirror writes to
-	// instead of the S3 one the settings name.
-	testSyncStore       remote.Store
-	syncNote            syncNote
+	// syncJobs mirror the vault to its switched-on remotes while they
+	// run, one per remote.
+	syncJobs []*syncJob
+	// testSyncFS, when set by tests, is the file system the mirror writes
+	// to instead of the S3 one the settings name.
+	testSyncFS remote.FS
+	// syncNotes holds the test and manual-sync messages of S3 and the
+	// server separately, so one remote's error never shows under the
+	// other. syncNoteFor maps a provider to its note.
+	syncNotes [2]syncNote
+	// syncTab chooses which remote's settings show: 0 is S3 and 1 is the
+	// server. syncTabInit picks the first tab once, preferring the one
+	// that is enabled.
+	syncTab     int
+	syncTabInit bool
+	// syncQueued remembers 立即同步 requests made while a settings change
+	// waits for the running sync. They are sent to the new jobs once the
+	// restart happens, so closing the settings window does not lose them.
+	syncQueued map[remote.Provider]bool
+	// syncRestoring is set while a restore from a remote runs; the UI
+	// hides the other sync actions until it ends. syncRestoreDone asks
+	// the next view to reload the tree after files arrived.
+	syncRestoring       atomic.Bool
+	syncRestoreDone     atomic.Bool
 	syncResult          *syncResultState
 	showSyncSecret      bool
 	sidebarCollapsed    bool
@@ -374,10 +395,7 @@ func (a *app) openDoc(rel string) {
 		return
 	}
 	kb := topRel(rel)
-	scrollTop := 0.0
-	if nav := a.vault.NavigationFor(kb); nav.Doc == rel {
-		scrollTop = nav.ScrollTop
-	}
+	scrollTop := a.vault.ScrollFor(kb, rel)
 	web := a.editorWeb && a.webView != nil
 	saved := md
 	var fences map[string]codeFenceInfo
@@ -393,15 +411,16 @@ func (a *app) openDoc(rel string) {
 		saved = nativeMarkdown(document.Text(), fences)
 	}
 	a.doc = &docState{
-		Rel:        rel,
-		Title:      titleOf(rel),
-		Doc:        document,
-		Saved:      saved,
-		Markdown:   md,
-		Web:        web,
-		MTime:      mtime,
-		ScrollTop:  scrollTop,
-		codeFences: fences,
+		Rel:          rel,
+		Title:        titleOf(rel),
+		Doc:          document,
+		Saved:        saved,
+		Markdown:     md,
+		Web:          web,
+		MTime:        mtime,
+		ScrollTop:    scrollTop,
+		ScrollAnchor: a.vault.AnchorFor(kb, rel),
+		codeFences:   fences,
 	}
 	a.previewMode = a.opensInPreview()
 	a.loadPageSettings(a.doc)
@@ -473,6 +492,26 @@ func (a *app) moveNavigation(oldRel, newRel string) {
 			kb = topRel(entry.Doc)
 		} else if relWithin(kb, oldRel) {
 			kb = newRel + strings.TrimPrefix(kb, oldRel)
+		}
+		if len(entry.Scrolls) > 0 {
+			scrolls := make(map[string]float64, len(entry.Scrolls))
+			for doc, scrollTop := range entry.Scrolls {
+				if relWithin(doc, oldRel) {
+					doc = newRel + strings.TrimPrefix(doc, oldRel)
+				}
+				scrolls[doc] = scrollTop
+			}
+			entry.Scrolls = scrolls
+		}
+		if len(entry.Anchors) > 0 {
+			anchors := make(map[string]int, len(entry.Anchors))
+			for doc, anchor := range entry.Anchors {
+				if relWithin(doc, oldRel) {
+					doc = newRel + strings.TrimPrefix(doc, oldRel)
+				}
+				anchors[doc] = anchor
+			}
+			entry.Anchors = anchors
 		}
 		next[kb] = entry
 	}
