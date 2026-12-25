@@ -17,6 +17,8 @@ export interface OpenPayload {
   focusTitle?: boolean;
   savedAt: string;
   scrollTop: number;
+  /** scrollAnchor is the document position that was at the top of the page. */
+  scrollAnchor?: number;
   message?: string;
 }
 

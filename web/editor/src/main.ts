@@ -77,7 +77,6 @@ import {
 } from "./lists";
 import {
   attachView,
-  holdCodeFences,
   livePreview,
   refreshPreview,
   reloadMermaid,
@@ -870,26 +869,6 @@ document.addEventListener(
   true,
 );
 
-// Keep collapsed fences from moving text under the pointer while selecting.
-// Plain clicks still expand a fence after mouseup.
-let holdingCodeFences = false;
-els.editor.addEventListener(
-  "mousedown",
-  (event) => {
-    if (event.button !== 0 || previewMode || readOnly) return;
-    const target = event.target as HTMLElement | null;
-    let codeLine = target?.closest<HTMLElement>(".swift-codeblock-line") ?? null;
-    while (codeLine && !codeLine.classList.contains("swift-codeblock-first")) {
-      const previous = codeLine.previousElementSibling;
-      codeLine = previous instanceof HTMLElement ? previous.closest(".swift-codeblock-line") : null;
-    }
-    if (!codeLine?.previousElementSibling?.classList.contains("swift-fence-spacer")) return;
-    holdingCodeFences = true;
-    view.dispatch({ effects: holdCodeFences.of(true) });
-  },
-  true,
-);
-
 /** settleAfterReflow scrolls the page so pos keeps the screen height it
  * had before the layout above it changed, as when a code block's ``` lines
  * expand under the caret. Without it the line under the pointer moves. */
@@ -916,13 +895,20 @@ function settleAfterReflow(pos: number, before: number) {
 // before the frame that would draw it: folding it after the click showed
 // the highlight for one frame.
 let contextClickPos: number | null = null;
+// A right click inside an existing selection keeps that selection (so the
+// menu can copy or cut it). When WebKit changes the selection on its own
+// during the click, this is the range the selectionchange listener puts
+// back in place of the click position.
+let contextClickSelection: { anchor: number; head: number } | null = null;
 document.addEventListener("selectionchange", () => {
   if (contextClickPos === null) return;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) return;
   const pos = contextClickPos;
   contextClickPos = null;
-  view.dispatch({ selection: { anchor: pos } });
+  const kept = contextClickSelection;
+  contextClickSelection = null;
+  view.dispatch({ selection: kept ?? { anchor: pos } });
 });
 window.addEventListener(
   "mouseup",
@@ -930,6 +916,7 @@ window.addEventListener(
     if (event.button !== 2) return;
     const pos = contextClickPos;
     contextClickPos = null;
+    contextClickSelection = null;
     if (pos === null) return;
     const sel = view.state.selection.main;
     if (sel.from === pos && sel.to === pos + 1) {
@@ -939,51 +926,45 @@ window.addEventListener(
   true,
 );
 
-window.addEventListener(
-  "mouseup",
-  () => {
-    if (!holdingCodeFences) return;
-    window.setTimeout(() => {
-      if (!view.state.selection.main.empty) return;
-      // Releasing the hold shows the ``` lines of the block the click
-      // entered. They take more room than the spacers they replace, so the
-      // code below moves down by about a line, which would leave the caret
-      // under the next line instead of under the pointer.
-      const head = view.state.selection.main.head;
-      const before = view.coordsAtPos(head)?.top ?? null;
-      holdingCodeFences = false;
-      view.dispatch({ effects: holdCodeFences.of(false) });
-      if (before !== null) settleAfterReflow(head, before);
-    }, 0);
+// The collapsed ``` lines are part of the code block's padding. A click
+// there enters the code block instead of putting the caret in the fence.
+// Dragging from one still selects, so the mousedown is left to CodeMirror
+// and only a click (the selection is empty when the button is released)
+// moves the caret down into the code.
+let fenceClickPos: number | null = null;
+els.editor.addEventListener(
+  "mousedown",
+  (event) => {
+    fenceClickPos = null;
+    // A right click is the menu's, which must not move the caret into the
+    // code below the fence.
+    if (event.button !== 0) return;
+    const target = (event.target as HTMLElement | null)?.closest(".swift-fence-spacer");
+    if (!(target instanceof HTMLElement)) return;
+    const isTop = target.classList.contains("swift-fence-top");
+    const sibling = isTop ? target.nextElementSibling : target.previousElementSibling;
+    if (!(sibling instanceof HTMLElement)) return;
+    try {
+      fenceClickPos = isTop
+        ? view.posAtDOM(sibling, 0)
+        : view.posAtDOM(sibling, sibling.textContent?.length ?? 0);
+    } catch {
+      fenceClickPos = null;
+    }
   },
   true,
 );
 
-// The collapsed ``` lines are part of the code block's padding. A click
-// there enters the code block instead of putting the caret in the fence.
-els.editor.addEventListener(
-  "mousedown",
-  (event) => {
-    // Only a left click enters the block: a right click is the menu's,
-    // which must not move the caret into the code below the fence.
-    if (event.button !== 0) return;
-    const target = (event.target as HTMLElement | null)?.closest(".swift-fence-spacer");
-    if (!(target instanceof HTMLElement)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const isTop = target.classList.contains("swift-fence-top");
-    const sibling = isTop ? target.nextElementSibling : target.previousElementSibling;
-    if (sibling instanceof HTMLElement) {
-      let pos = 0;
-      try {
-        pos = isTop
-          ? view.posAtDOM(sibling, 0)
-          : view.posAtDOM(sibling, sibling.textContent?.length ?? 0);
-      } catch {
-        pos = view.state.selection.main.head;
-      }
-      view.dispatch({ selection: { anchor: pos } });
-    }
+window.addEventListener(
+  "mouseup",
+  () => {
+    if (fenceClickPos === null) return;
+    const pos = fenceClickPos;
+    fenceClickPos = null;
+    // A drag leaves a selection that starts at the fence: keep it. Only a
+    // click, with nothing selected, enters the code line.
+    if (!view.state.selection.main.empty) return;
+    view.dispatch({ selection: { anchor: pos } });
     view.focus();
   },
   true,
@@ -1029,12 +1010,24 @@ function syncChanged() {
     });
 }
 
+/** viewportAnchor is the document position at the top of the page. It is
+ * saved with the scroll offset because block heights are only estimates
+ * in a freshly opened view: restoring the offset alone can land a
+ * screenful away from the text the reader was looking at. */
+function viewportAnchor(): number {
+  const rect = els.scroller.getBoundingClientRect();
+  const y = rect.top + 80;
+  const at = view.posAtCoords({ x: rect.left + 40, y });
+  if (at !== null) return at;
+  return view.lineBlockAtHeight(Math.max(0, y - view.documentTop)).from;
+}
+
 function flushScrollPosition() {
   window.clearTimeout(scrollTimer);
   scrollTimer = 0;
   if (!current || !docId || docId === "note" || loading) return;
   void bridge
-    .call<void>(`${SERVICE}.Scroll`, docId, Math.max(0, els.scroller.scrollTop))
+    .call<void>(`${SERVICE}.Scroll`, docId, Math.max(0, els.scroller.scrollTop), viewportAnchor())
     .catch((err) => console.warn("scroll failed", err));
 }
 
@@ -1044,7 +1037,7 @@ function queueScrollPosition() {
   scrollTimer = window.setTimeout(flushScrollPosition, 220);
 }
 
-function restoreDocumentScroll(scrollTop: number) {
+function restoreDocumentScroll(scrollTop: number, anchor = 0) {
   const top = Number.isFinite(scrollTop) && scrollTop > 0 ? scrollTop : 0;
   window.cancelAnimationFrame(scrollRestoreRaf);
   els.scroller.scrollTop = top;
@@ -1052,6 +1045,15 @@ function restoreDocumentScroll(scrollTop: number) {
   scrollRestoreRaf = window.requestAnimationFrame(() => {
     scrollRestoreRaf = 0;
     els.scroller.scrollTop = top;
+    if (anchor > 0) {
+      // The offset comes from the last layout, of a view that had
+      // measured its blocks. Scroll the document position that was at
+      // the top of the page back there instead.
+      const pos = Math.min(anchor, view.state.doc.length);
+      view.dispatch({
+        effects: EditorView.scrollIntoView(pos, { y: "start", yMargin: 80 }),
+      });
+    }
   });
 }
 
@@ -1229,7 +1231,7 @@ function openDocument(payload: OpenPayload) {
     view.focus();
     void bridge.call<void>(`${SERVICE}.SetFocused`, !isReadOnly()).catch(() => undefined);
   }
-  restoreDocumentScroll(payload.scrollTop);
+  restoreDocumentScroll(payload.scrollTop, payload.scrollAnchor ?? 0);
   updateCount();
   renderOutline();
   refreshToolbar();
@@ -2001,20 +2003,30 @@ function openContextMenu(event: MouseEvent) {
         y = caret.bottom + 4;
       }
     } else {
+      const selection = view.state.selection.main;
       const pos = view.posAtCoords({ x, y });
       contextClickPos = pos;
+      contextClickSelection = null;
       if (pos !== null) {
         menuPos = pos;
-        // The caret always follows the click, even inside an existing
-        // selection: WebKit selects a whole line of its own on a right
-        // click, and leaving that range would keep it highlighted with
-        // the caret on the next line. The click may also land in a code
-        // block whose ``` lines expand once the caret is inside, which
-        // moves the line the menu is over; scroll so it stays put.
-        const before = view.coordsAtPos(pos)?.top ?? null;
-        view.dispatch({ selection: { anchor: pos } });
-        if (before !== null) settleAfterReflow(pos, before);
-
+        const inside = !selection.empty && pos >= selection.from && pos <= selection.to;
+        if (inside) {
+          // A menu opened on selected text works on that selection:
+          // keep it, so 复制 and 剪切 stay available. Should WebKit
+          // replace the selection with a line of its own, the
+          // selectionchange listener puts this range back.
+          contextClickSelection = { anchor: selection.anchor, head: selection.head };
+        } else {
+          // The caret follows the click. WebKit selects a whole line of
+          // its own on a right click; the selectionchange listener folds
+          // that range back to this position before the frame draws it.
+          // The click may also land in a code block whose ``` lines
+          // expand once the caret is inside, which moves the line the
+          // menu is over; scroll so it stays put.
+          const before = view.coordsAtPos(pos)?.top ?? null;
+          view.dispatch({ selection: { anchor: pos } });
+          if (before !== null) settleAfterReflow(pos, before);
+        }
       }
     }
     showContextMenu(x, y, editorMenuEntries(target, menuPos));

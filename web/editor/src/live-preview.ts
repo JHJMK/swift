@@ -86,12 +86,10 @@ export interface LivePreviewOptions {
 
 export const reloadMermaid = StateEffect.define<null>();
 export const refreshPreview = StateEffect.define<null>();
-export const holdCodeFences = StateEffect.define<boolean>();
 
 interface PreviewValue {
   decorations: DecorationSet;
   atomic: DecorationSet;
-  held: boolean;
   /** activeLineKey: the lines whose source is shown because the caret is
    * in them. A selection change that leaves it the same needs no rebuild. */
   active: string;
@@ -162,7 +160,6 @@ function isImageRef(ref: string): boolean {
 function build(
   state: EditorState,
   options: LivePreviewOptions,
-  held = false,
 ): PreviewValue {
   const doc = state.doc;
   const lines: string[] = [];
@@ -763,7 +760,7 @@ function build(
         active.has(fence.closeLine) ||
         Array.from(active).some((a) => a >= fence.openLine && a <= (fence.closeLine === -1 ? lines.length : fence.closeLine));
       if (role === "open" || role === "close") {
-        if (!activeBlock || held) {
+        if (!activeBlock) {
           addLine(n, role === "open" ? "swift-fence-spacer swift-fence-top" : "swift-fence-spacer swift-fence-bottom");
           continue;
         }
@@ -928,7 +925,7 @@ function build(
 
   const decorations = Decoration.set(decos, true);
   const atomic = Decoration.set(atomicRanges, true);
-  return { decorations, atomic, held, active: activeKey };
+  return { decorations, atomic, active: activeKey };
 }
 
 /** livePreview is the Obsidian-style live preview of a Markdown document. */
@@ -938,20 +935,11 @@ export function livePreview(options: LivePreviewOptions): Extension {
       return build(state, options);
     },
     update(value, tr) {
-      let held = value.held;
-      let heldChanged = false;
-      for (const effect of tr.effects) {
-        if (effect.is(holdCodeFences)) {
-          held = effect.value;
-          heldChanged = true;
-        }
-      }
       if (
         tr.docChanged ||
-        heldChanged ||
         tr.effects.some((effect) => effect.is(reloadMermaid) || effect.is(refreshPreview))
       ) {
-        return build(tr.state, options, held);
+        return build(tr.state, options);
       }
       if (tr.selection) {
         // Moving the caret inside the same line (or selecting within the
@@ -960,7 +948,7 @@ export function livePreview(options: LivePreviewOptions): Extension {
         // keep them: a rebuild costs a pass over every line.
         return options.preview() || activeLineKey(tr.state) === value.active
           ? value
-          : build(tr.state, options, held);
+          : build(tr.state, options);
       }
       return value;
     },

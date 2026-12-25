@@ -87,6 +87,13 @@ type RecentEntry struct {
 type NavigationEntry struct {
 	Doc       string  `json:"doc"`
 	ScrollTop float64 `json:"scrollTop,omitempty"`
+	// Scrolls remembers where each document was last left, so coming back
+	// to one resumes where the reader stopped.
+	Scrolls map[string]float64 `json:"scrolls,omitempty"`
+	// Anchors remembers the document position at the top of the viewport
+	// for each document: block heights are only estimates until the
+	// editor has measured them, so the offset alone can land elsewhere.
+	Anchors map[string]int `json:"anchors,omitempty"`
 }
 
 // Vault is a workspace folder. Knowledge bases are its top-level folders,
@@ -1163,19 +1170,85 @@ func (v *Vault) NavigationFor(kb string) NavigationEntry {
 	return v.Navigation[kb]
 }
 
+// cleanScrollTop keeps a scroll position a sensible number.
+func cleanScrollTop(scrollTop float64) float64 {
+	if scrollTop < 0 || math.IsNaN(scrollTop) || math.IsInf(scrollTop, 0) {
+		return 0
+	}
+	return scrollTop
+}
+
 // SetNavigation records the document and position of a knowledge base in
 // memory. SaveNavigation writes the records to disk.
 func (v *Vault) SetNavigation(kb, doc string, scrollTop float64) {
 	if kb == "" || doc == "" {
 		return
 	}
-	if scrollTop < 0 || math.IsNaN(scrollTop) || math.IsInf(scrollTop, 0) {
-		scrollTop = 0
+	scrollTop = cleanScrollTop(scrollTop)
+	if v.Navigation == nil {
+		v.Navigation = map[string]NavigationEntry{}
+	}
+	entry := v.Navigation[kb]
+	entry.Doc = doc
+	entry.ScrollTop = scrollTop
+	if entry.Scrolls == nil {
+		entry.Scrolls = map[string]float64{}
+	}
+	entry.Scrolls[doc] = scrollTop
+	v.Navigation[kb] = entry
+}
+
+// ScrollFor returns where doc was last read in its knowledge base, or 0.
+func (v *Vault) ScrollFor(kb, doc string) float64 {
+	entry := v.Navigation[kb]
+	if entry.Doc == doc {
+		return entry.ScrollTop
+	}
+	return entry.Scrolls[doc]
+}
+
+// AnchorFor returns the document position at the top of the viewport
+// remembered for doc, or 0.
+func (v *Vault) AnchorFor(kb, doc string) int {
+	return v.Navigation[kb].Anchors[doc]
+}
+
+// SetAnchor remembers the document position at the top of the viewport
+// for doc.
+func (v *Vault) SetAnchor(kb, doc string, anchor int) {
+	if kb == "" || doc == "" || anchor < 0 {
+		return
 	}
 	if v.Navigation == nil {
 		v.Navigation = map[string]NavigationEntry{}
 	}
-	v.Navigation[kb] = NavigationEntry{Doc: doc, ScrollTop: scrollTop}
+	entry := v.Navigation[kb]
+	if entry.Anchors == nil {
+		entry.Anchors = map[string]int{}
+	}
+	entry.Anchors[doc] = anchor
+	v.Navigation[kb] = entry
+}
+
+// RememberScroll records where a document was read without making it the
+// knowledge base's current document.
+func (v *Vault) RememberScroll(kb, doc string, scrollTop float64) {
+	if kb == "" || doc == "" {
+		return
+	}
+	scrollTop = cleanScrollTop(scrollTop)
+	if v.Navigation == nil {
+		v.Navigation = map[string]NavigationEntry{}
+	}
+	entry := v.Navigation[kb]
+	if entry.Scrolls == nil {
+		entry.Scrolls = map[string]float64{}
+	}
+	entry.Scrolls[doc] = scrollTop
+	if entry.Doc == doc {
+		entry.ScrollTop = scrollTop
+	}
+	v.Navigation[kb] = entry
 }
 
 // SaveNavigation writes the last documents and positions to disk.
@@ -1198,8 +1271,18 @@ func (v *Vault) loadNavigation() {
 	}
 	for kb, entry := range entries {
 		if kb != "" && entry.Doc != "" {
-			if entry.ScrollTop < 0 || math.IsNaN(entry.ScrollTop) || math.IsInf(entry.ScrollTop, 0) {
-				entry.ScrollTop = 0
+			entry.ScrollTop = cleanScrollTop(entry.ScrollTop)
+			for doc, scrollTop := range entry.Scrolls {
+				if doc == "" {
+					delete(entry.Scrolls, doc)
+					continue
+				}
+				entry.Scrolls[doc] = cleanScrollTop(scrollTop)
+			}
+			for doc, anchor := range entry.Anchors {
+				if doc == "" || anchor < 0 {
+					delete(entry.Anchors, doc)
+				}
 			}
 			v.Navigation[kb] = entry
 		}

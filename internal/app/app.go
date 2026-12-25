@@ -32,6 +32,9 @@ type docState struct {
 	Dirty     bool
 	MTime     time.Time
 	ScrollTop float64
+	// ScrollAnchor is the document position at the top of the viewport,
+	// kept with ScrollTop so the same text comes back after a reopen.
+	ScrollAnchor int
 
 	// Markdown is the text the web editor holds, the authoritative text
 	// while Web is set. The native rich text model is parsed from it only
@@ -392,10 +395,7 @@ func (a *app) openDoc(rel string) {
 		return
 	}
 	kb := topRel(rel)
-	scrollTop := 0.0
-	if nav := a.vault.NavigationFor(kb); nav.Doc == rel {
-		scrollTop = nav.ScrollTop
-	}
+	scrollTop := a.vault.ScrollFor(kb, rel)
 	web := a.editorWeb && a.webView != nil
 	saved := md
 	var fences map[string]codeFenceInfo
@@ -411,15 +411,16 @@ func (a *app) openDoc(rel string) {
 		saved = nativeMarkdown(document.Text(), fences)
 	}
 	a.doc = &docState{
-		Rel:        rel,
-		Title:      titleOf(rel),
-		Doc:        document,
-		Saved:      saved,
-		Markdown:   md,
-		Web:        web,
-		MTime:      mtime,
-		ScrollTop:  scrollTop,
-		codeFences: fences,
+		Rel:          rel,
+		Title:        titleOf(rel),
+		Doc:          document,
+		Saved:        saved,
+		Markdown:     md,
+		Web:          web,
+		MTime:        mtime,
+		ScrollTop:    scrollTop,
+		ScrollAnchor: a.vault.AnchorFor(kb, rel),
+		codeFences:   fences,
 	}
 	a.previewMode = a.opensInPreview()
 	a.loadPageSettings(a.doc)
@@ -491,6 +492,26 @@ func (a *app) moveNavigation(oldRel, newRel string) {
 			kb = topRel(entry.Doc)
 		} else if relWithin(kb, oldRel) {
 			kb = newRel + strings.TrimPrefix(kb, oldRel)
+		}
+		if len(entry.Scrolls) > 0 {
+			scrolls := make(map[string]float64, len(entry.Scrolls))
+			for doc, scrollTop := range entry.Scrolls {
+				if relWithin(doc, oldRel) {
+					doc = newRel + strings.TrimPrefix(doc, oldRel)
+				}
+				scrolls[doc] = scrollTop
+			}
+			entry.Scrolls = scrolls
+		}
+		if len(entry.Anchors) > 0 {
+			anchors := make(map[string]int, len(entry.Anchors))
+			for doc, anchor := range entry.Anchors {
+				if relWithin(doc, oldRel) {
+					doc = newRel + strings.TrimPrefix(doc, oldRel)
+				}
+				anchors[doc] = anchor
+			}
+			entry.Anchors = anchors
 		}
 		next[kb] = entry
 	}
