@@ -73,10 +73,4 @@
 
 ## 开发者文档
 
-`docs/superpowers/` 下保留了部分功能的设计与实现计划，面向开发者：
-
-- [Lakebook 归档导入设计](superpowers/specs/2026-11-07-lakebook-import-design.md)
-- [可调整侧栏宽度设计](superpowers/specs/2026-11-08-resizable-panels-design.md)
-- [本地诊断日志设计](superpowers/specs/2026-11-09-local-diagnostics-logging-design.md)
-
 项目结构、构建命令和测试方式见[项目主页](../README.md#开发)。

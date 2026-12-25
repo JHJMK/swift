@@ -24,15 +24,16 @@ Swift 把知识库式的内容管理和 Markdown 写作放在一起：知识库�
 | 功能 | 说明 | 教程 |
 | --- | --- | --- |
 | 知识库管理 | 全部知识库页、常用固定、新建/重命名/导出/删除；引用外部文件夹作为可读写的外部知识库 | [知识库管理](docs/03-knowledge-bases.md) |
-| 阅读记忆 | 每个知识库分别记住上次打开的文档和滚动位置，再次进入时恢复 | [知识库管理](docs/03-knowledge-bases.md#3-打开知识库) |
+| 阅读记忆 | 每个知识库记住上次打开的文档；每篇文档各自记住阅读位置（按屏幕顶部的内容对齐），点回来接着读 | [知识库管理](docs/03-knowledge-bases.md#3-打开知识库) |
 | 目录与文档树 | 目录/分组、拖放、复制粘贴、置顶、移出、复制路径、子文档；最多 4 级 | [目录与文档树](docs/04-tree-and-documents.md) |
-| Markdown 写作 | 实时预览、标题、列表、任务、引用、代码块、表格、图片、附件、Mermaid、安全 HTML；右键可粘贴保留格式或纯文本；代码围栏成对删除，预览模式禁止剪切修改 | [编辑文档](docs/05-editing.md) / [Markdown 与内容块](docs/06-markdown-and-blocks.md) |
+| Markdown 写作 | 实时预览、标题、列表、任务、引用、代码块、图片、附件、Mermaid、安全 HTML；右键可粘贴保留格式或纯文本；代码围栏成对删除，预览模式禁止剪切修改；右键选区可复制/剪切，代码块可从围栏行开始拖选 | [编辑文档](docs/05-editing.md) / [Markdown 与内容块](docs/06-markdown-and-blocks.md) |
+| 表格 | 像 ONES 一样用行、列手柄插入/删除行列并选中整行整列；拖边界圆点改列宽/行高；单元格菜单可换背景色、开关行标题/列标题/条纹/表格线；拖选单元格、粘贴 Markdown 或 HTML 表格 | [表格](docs/06-markdown-and-blocks.md#8-表格) |
 | 小记 | 不属于任何知识库的速记，外部打开的 Markdown 也在小记的标签页中，之后可保存到知识库 | [小记](docs/07-quick-note.md) |
 | 全局搜索 | 在标题和正文中搜索，可限定全部知识库、某个知识库或当前资源 | [搜索](docs/08-search.md) |
 | 回收站 | 还原、彻底删除、清空；清理不再被引用的图片和附件 | [回收站](docs/09-trash.md) |
 | 导入 | 复制导入 Markdown 文件夹、引用外部知识库、Lakebook 归档、单篇 md/txt/docx；从系统直接用 Swift 打开 .md / .txt | [导入](docs/10-import.md) |
 | 导出 | 文档 Markdown ZIP（含图片）、PDF、Word，整库 ZIP | [导出](docs/11-export.md) |
-| 远端同步 | S3 或自建 HTTP 服务单向镜像；自动或手动；回收站删除后同步远端；空目录可从远端恢复；自建服务可选只读网页版 | [远端同步](docs/12-remote-sync.md) |
+| 远端同步 | S3 和自建 HTTP 服务是**两个独立远端**，各有开关和自动同步频率，可分 tab 测试/立即同步；单向镜像；回收站删除后同步远端；空目录可从远端恢复；自建服务可选只读网页版 | [远端同步](docs/12-remote-sync.md) |
 | 公开分享 | 把文档导出成 PDF 上传到分享桶，生成 1/3/7 天或永久的链接 | [远端同步](docs/12-remote-sync.md#11-分享文档pdf) |
 | 页面设置 | 全局默认行距、字号和打开模式（编辑/阅读），每篇文档可单独覆盖行距字号；缩进标记开关与 Tab 宽度；不改写 Markdown | [编辑文档](docs/05-editing.md) |
 | 诊断日志 | 本机日志、三天保留、导出 ZIP 排错 | [设置与数据](docs/13-settings-and-data.md) |
@@ -41,6 +42,8 @@ Swift 把知识库式的内容管理和 Markdown 写作放在一起：知识库�
 ### 界面预览
 
 ![Swift 工作台](docs/images/workbench.png)
+
+![Swift 表格操作](docs/images/table.png)
 
 ![Swift 首次启动](docs/images/onboarding.png)
 
@@ -208,14 +211,6 @@ npm test        # 前端测试
 ```
 
 > 构建后的 `internal/app/webassets` 是生成目录，不要手工修改；改 `web/editor/src` 后重新构建。
-
-### 设计文档
-
-部分功能的设计和实现计划保留在 [`docs/superpowers/`](docs/superpowers/)：
-
-- [Lakebook 归档导入设计](docs/superpowers/specs/2026-11-07-lakebook-import-design.md)
-- [可调整侧栏宽度设计](docs/superpowers/specs/2026-11-08-resizable-panels-design.md)
-- [本地诊断日志设计](docs/superpowers/specs/2026-11-09-local-diagnostics-logging-design.md)
 
 ## 已知边界
 
