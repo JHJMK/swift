@@ -1,4 +1,4 @@
-import { EditorSelection, type SelectionRange } from "@codemirror/state";
+import { type SelectionRange } from "@codemirror/state";
 import {
   EditorView,
   RectangleMarker,
@@ -19,6 +19,18 @@ interface SelectedRow extends RowGeometry {
   right: number;
 }
 
+interface VisualRow {
+  top: number;
+  bottom: number;
+}
+
+export interface InlineBox {
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
 /** blockElement returns the top-level DOM element CodeMirror drew for a line
  * or block widget. */
 function blockElement(view: EditorView, block: BlockInfo): HTMLElement | null {
@@ -28,70 +40,98 @@ function blockElement(view: EditorView, block: BlockInfo): HTMLElement | null {
   return el && el !== view.contentDOM ? el : null;
 }
 
-/** rowInkHeight measures the real drawn height of one wrapped row, so a
- * tall inline image makes its own row taller instead of stretching every
- * row in the line equally. */
-function rowInkHeight(view: EditorView, from: number, to: number): number {
-  if (to <= from) return 0;
-  let rects: DOMRectList;
-  try {
-    const start = view.domAtPos(from, 1);
-    const end = view.domAtPos(to, -1);
-    const range = view.dom.ownerDocument.createRange();
-    range.setStart(start.node, start.offset);
-    range.setEnd(end.node, end.offset);
-    rects = range.getClientRects();
-  } catch {
-    return 0;
-  }
-  let top = Infinity;
-  let bottom = -Infinity;
-  for (const rect of rects) {
-    if (rect.height <= 0) continue;
-    top = Math.min(top, rect.top);
-    bottom = Math.max(bottom, rect.bottom);
-  }
-  return top < bottom ? bottom - top : 0;
-}
-
-/** visualRows splits one logical line into the rows produced by wrapping. */
-function visualRows(view: EditorView, block: BlockInfo, el: HTMLElement): RowGeometry[] {
-  const ranges: Array<{ from: number; to: number }> = [];
-  if (block.from === block.to) {
-    ranges.push({ from: block.from, to: block.to });
-  } else {
-    let pos = block.from;
-    while (pos < block.to) {
-      const next = view.moveToLineBoundary(EditorSelection.cursor(pos, 1), true, true).head;
-      if (next <= pos) break;
-      const to = Math.min(next, block.to);
-      ranges.push({ from: pos, to });
-      pos = to;
-    }
-    if (pos < block.to || ranges.length === 0) ranges.push({ from: pos, to: block.to });
-  }
-
+/** contentBox returns the part of a rendered line inside its padding and
+ * borders. Selection backgrounds cover this area, not heading/paragraph
+ * spacing. */
+function contentBox(el: HTMLElement) {
   const rect = el.getBoundingClientRect();
   const style = window.getComputedStyle(el);
-  const padTop = Number.parseFloat(style.paddingTop) || 0;
-  const padBottom = Number.parseFloat(style.paddingBottom) || 0;
-  const borderTop = Number.parseFloat(style.borderTopWidth) || 0;
-  const borderBottom = Number.parseFloat(style.borderBottomWidth) || 0;
-  const inner = Math.max(0, rect.height - borderTop - borderBottom - padTop - padBottom);
-  const parsedLineHeight = Number.parseFloat(style.lineHeight);
+  const top =
+    rect.top +
+    (Number.parseFloat(style.borderTopWidth) || 0) +
+    (Number.parseFloat(style.paddingTop) || 0);
+  const bottom =
+    rect.bottom -
+    (Number.parseFloat(style.borderBottomWidth) || 0) -
+    (Number.parseFloat(style.paddingBottom) || 0);
+  return { style, top, bottom };
+}
+
+/** groupVisualRows turns the inline client rects of a rendered line into its
+ * real visual rows. Hidden Markdown markers produce zero-width boxes or no
+ * box at all, while a wrapped row moves its text boxes to a new center. */
+export function groupVisualRows(
+  rects: Iterable<InlineBox>,
+  lineHeight: number,
+): VisualRow[] {
+  const boxes: Array<InlineBox & { center: number }> = [];
+  for (const rect of rects) {
+    const { top, bottom, width, height } = rect;
+    if (width <= 0.5 || height <= 0.5) continue;
+    boxes.push({ top, bottom, width, height, center: (top + bottom) / 2 });
+  }
+  boxes.sort((a, b) => a.center - b.center || a.top - b.top);
+
+  const tolerance = Math.max(2, lineHeight * 0.45);
+  const groups: Array<VisualRow & { center: number }> = [];
+  for (const box of boxes) {
+    const last = groups[groups.length - 1];
+    if (last && Math.abs(box.center - last.center) < tolerance) {
+      last.top = Math.min(last.top, box.top);
+      last.bottom = Math.max(last.bottom, box.bottom);
+    } else {
+      groups.push({ top: box.top, bottom: box.bottom, center: box.center });
+    }
+  }
+  return groups.map(({ top, bottom }) => ({ top, bottom }));
+}
+
+/** visualRows maps each real visual row of a logical line to its document
+ * range and vertical position. CodeMirror's moveToLineBoundary can stop at
+ * hidden `**` markers as if they were line wraps, so use the rendered text
+ * boxes instead. */
+function visualRows(view: EditorView, block: BlockInfo, el: HTMLElement): RowGeometry[] {
+  const box = contentBox(el);
+  const inner = Math.max(0, box.bottom - box.top);
+  const parsedLineHeight = Number.parseFloat(box.style.lineHeight);
   const lineHeight =
     Number.isFinite(parsedLineHeight) && parsedLineHeight > 0
       ? parsedLineHeight
       : view.defaultLineHeight;
-  const weights = ranges.map((row) =>
-    Math.max(lineHeight, rowInkHeight(view, row.from, row.to), 1),
-  );
+
+  let measured: VisualRow[] = [];
+  if (block.from !== block.to) {
+    try {
+      const range = el.ownerDocument.createRange();
+      range.selectNodeContents(el);
+      measured = groupVisualRows(range.getClientRects(), lineHeight);
+    } catch {
+      measured = [];
+    }
+  }
+  if (measured.length === 0) measured.push({ top: box.top, bottom: box.top + lineHeight });
+
+  const bounds: number[] = [block.from];
+  if (measured.length > 1) {
+    const editorRect = view.dom.getBoundingClientRect();
+    for (let i = 0; i < measured.length - 1; i++) {
+      const y = (measured[i].top + measured[i].bottom) / 2;
+      const right = view.posAtCoords({ x: editorRect.right - 1, y });
+      const nextY = (measured[i + 1].top + measured[i + 1].bottom) / 2;
+      const nextLeft = view.posAtCoords({ x: editorRect.left + 1, y: nextY });
+      const edge = right ?? nextLeft ?? block.to;
+      bounds.push(Math.max(bounds[bounds.length - 1], Math.min(edge, block.to)));
+    }
+  }
+  bounds.push(block.to);
+
+  const weights = measured.map((row) => Math.max(lineHeight, row.bottom - row.top, 1));
   const total = weights.reduce((sum, weight) => sum + weight, 0);
   const scale = inner > 0 && total > 0 ? inner / total : 0;
-  let top = rect.top + borderTop + padTop;
-  return ranges.map((row, i) => {
-    const bottom = top + weights[i] * scale;
-    const geometry = { ...row, top, bottom };
+  let top = box.top;
+  return weights.map((weight, i) => {
+    const bottom = top + weight * scale;
+    const geometry = { from: bounds[i], to: bounds[i + 1], top, bottom };
     top = bottom;
     return geometry;
   });
@@ -172,10 +212,23 @@ function selectionMarkers(view: EditorView): LayerMarker[] {
         continue;
       }
 
+      // A whole logical line, wrapped or not, is one continuous selection
+      // band and does not need per-row DOM measurements.
+      if (range.from <= block.from && range.to >= block.to) {
+        const box = contentBox(el);
+        selected.push({
+          from: block.from,
+          to: block.to,
+          top: box.top - baseTop,
+          bottom: box.bottom - baseTop,
+          left: colLeft,
+          right: colRight,
+        });
+        continue;
+      }
+
       for (const row of visualRows(view, block, el)) {
-        const hit = row.from === row.to
-          ? range.from <= row.from && range.to > row.from
-          : range.from < row.to && range.to > row.from;
+        const hit = range.from < row.to && range.to > row.from;
         if (!hit) continue;
         const { left, right } = rowEdges(view, range, row, colLeft, colRight, baseLeft);
         if (right - left < 0.25) continue;
