@@ -86,6 +86,9 @@ export interface LivePreviewOptions {
 
 export const reloadMermaid = StateEffect.define<null>();
 export const refreshPreview = StateEffect.define<null>();
+/** holdPreview freezes source/rendered line changes while a pointer drag is
+ * in progress, so rows do not move under the pointer. */
+export const holdPreview = StateEffect.define<boolean>();
 
 interface PreviewValue {
   decorations: DecorationSet;
@@ -93,6 +96,9 @@ interface PreviewValue {
   /** activeLineKey: the lines whose source is shown because the caret is
    * in them. A selection change that leaves it the same needs no rebuild. */
   active: string;
+  held: boolean;
+  /** pending records an effect that arrived while held, to apply on release. */
+  pending: boolean;
 }
 
 let viewRef: EditorView | null = null;
@@ -925,7 +931,7 @@ function build(
 
   const decorations = Decoration.set(decos, true);
   const atomic = Decoration.set(atomicRanges, true);
-  return { decorations, atomic, active: activeKey };
+  return { decorations, atomic, active: activeKey, held: false, pending: false };
 }
 
 /** livePreview is the Obsidian-style live preview of a Markdown document. */
@@ -935,13 +941,30 @@ export function livePreview(options: LivePreviewOptions): Extension {
       return build(state, options);
     },
     update(value, tr) {
-      if (
-        tr.docChanged ||
-        tr.effects.some((effect) => effect.is(reloadMermaid) || effect.is(refreshPreview))
-      ) {
+      const hold = tr.effects.find((effect) => effect.is(holdPreview));
+      const held = hold ? hold.value : value.held;
+      const refresh = tr.effects.some(
+        (effect) => effect.is(reloadMermaid) || effect.is(refreshPreview),
+      );
+      if (tr.docChanged) return { ...build(tr.state, options), held };
+      if (refresh) {
+        // A diagram finishing its render mid-drag must not change row
+        // heights under the pointer. Remember it and rebuild on release.
+        if (held) return { ...value, held, pending: true };
         return build(tr.state, options);
       }
+      if (hold) {
+        if (hold.value) {
+          return value.held ? value : { ...value, held: true };
+        }
+        if (!value.held) return value;
+        const changed = !options.preview() && activeLineKey(tr.state) !== value.active;
+        return changed || value.pending
+          ? build(tr.state, options)
+          : { ...value, held: false };
+      }
       if (tr.selection) {
+        if (value.held) return value;
         // Moving the caret inside the same line (or selecting within the
         // same lines) does not change which lines show their source. The
         // decorations built for the whole document would be identical, so

@@ -442,25 +442,6 @@ button {
   background-color: var(--text-selection) !important;
 }
 
-/* CodeMirror draws the first and last rows of a selection only as tall as
-   the text's em box, leaving half a line of leading empty above and
-   below; the rows between are drawn full height. Fill just those two
-   outer edges, or overlapping fills would double the colour. */
-.cm-selectionLayer > .cm-selectionBackground:first-child {
-  box-shadow: 0 calc((var(--line-height-normal, 1.5) - 1) * -0.5em) 0 var(--text-selection);
-}
-
-.cm-selectionLayer > .cm-selectionBackground:last-child {
-  box-shadow: 0 calc((var(--line-height-normal, 1.5) - 1) * 0.5em) 0 var(--text-selection);
-}
-
-/* A selection of one row is both the first and the last. */
-.cm-selectionLayer > .cm-selectionBackground:first-child:last-child {
-  box-shadow:
-    0 calc((var(--line-height-normal, 1.5) - 1) * -0.5em) 0 var(--text-selection),
-    0 calc((var(--line-height-normal, 1.5) - 1) * 0.5em) 0 var(--text-selection);
-}
-
 /* The editor draws the selection itself. The browser's own would show a
    range the editor's state does not have, as after a right click that
    moved the caret. */
@@ -468,7 +449,14 @@ button {
   background-color: transparent !important;
 }
 
+/* alignedSelection paints each rendered row at its own box. Hide
+   CodeMirror's stock layer so its global padding and shadow do not fight
+   those rectangles. */
 .cm-selectionLayer {
+  display: none !important;
+}
+
+.swift-selectionLayer {
   z-index: 0 !important;
   pointer-events: none;
 }
