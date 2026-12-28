@@ -1,3 +1,5 @@
+import type { ChangeSet, Text } from "@codemirror/state";
+
 import type { OutlineHeading } from "./types";
 
 export interface Fence {
@@ -500,6 +502,19 @@ export function outlineHeadings(lines: string[], fences: Fence[]): OutlineHeadin
     offset += lines[i].length + 1;
   }
   return out;
+}
+
+/** mapOutlineHeadings moves the headings of the last outline build through
+ * document edits until the debounced outline rebuild replaces them. */
+export function mapOutlineHeadings(
+  headings: OutlineHeading[],
+  changes: ChangeSet,
+  doc: Text,
+): OutlineHeading[] {
+  return headings.map((heading) => {
+    const offset = changes.mapPos(heading.offset, 1);
+    return { ...heading, offset, line: doc.lineAt(offset).number - 1 };
+  });
 }
 
 /** outlineIndexAt is the heading the position is in: the last one that

@@ -50,6 +50,7 @@ import {
   countWords,
   fenceAt,
   fencedCodeBlock,
+  mapOutlineHeadings,
   outlineHeadings,
   outlineIndexAt,
   parseFences,
@@ -77,10 +78,12 @@ import {
 } from "./lists";
 import {
   attachView,
+  holdPreview,
   livePreview,
   refreshPreview,
   reloadMermaid,
 } from "./live-preview";
+import { alignedSelection } from "./selection-layer";
 import type {
   AttachmentResult,
   CommandPayload,
@@ -501,6 +504,7 @@ function makeEditorState(doc: string): EditorState {
       highlightSpecialChars(),
       history(),
       drawSelection(),
+      alignedSelection,
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
       // Cmd+click on macOS adds a caret by default, but here it is the
@@ -587,6 +591,7 @@ function makeEditorState(doc: string): EditorState {
         if (update.docChanged && !loading) {
           closeContextMenu();
           currentMarkdown = update.state.doc.toString();
+          outlineItems = mapOutlineHeadings(outlineItems, update.changes, update.state.doc);
           markDirty();
           queueCount();
           queueOutline();
@@ -598,7 +603,7 @@ function makeEditorState(doc: string): EditorState {
           // marked heading may change with the scroll, which the scroll
           // listener syncs. Rebuilding the list re-parsed the whole
           // document on every click.
-          if (!loading) revealCursorSoon();
+          if (!loading && !keepViewportOnInsert) revealCursorSoon();
         }
         if (update.docChanged || update.selectionSet) {
           scheduleToolbarRefresh();
@@ -1261,21 +1266,58 @@ let revealRaf = 0;
 // lastPointerAt is when the page last saw a press, so a caret the reader
 // clicked stays where they clicked it.
 let lastPointerAt = 0;
-els.editor.addEventListener("mousedown", () => {
+// Pointer drags freeze live-preview reflow until release so selected rows
+// stay under the pointer instead of expanding or moving mid-drag.
+let selectionDragging = false;
+// insertText keeps the viewport where the reader left it, even when a paste
+// or block insertion extends past the current screen.
+let keepViewportOnInsert = false;
+
+function finishSelectionDrag() {
+  if (!selectionDragging) return;
+  selectionDragging = false;
   lastPointerAt = performance.now();
-}, true);
+  view.dispatch({ effects: holdPreview.of(false) });
+}
+
+els.editor.addEventListener(
+  "mousedown",
+  (event) => {
+    lastPointerAt = performance.now();
+    if (event.button !== 0) return;
+    selectionDragging = true;
+    view.dispatch({ effects: holdPreview.of(true) });
+  },
+  true,
+);
+window.addEventListener(
+  "mousemove",
+  (event) => {
+    if (!selectionDragging) return;
+    if ((event.buttons & 1) === 0) {
+      finishSelectionDrag();
+      return;
+    }
+    lastPointerAt = performance.now();
+  },
+  true,
+);
 window.addEventListener("mouseup", () => {
   lastPointerAt = performance.now();
-}, true);
+  finishSelectionDrag();
+});
+window.addEventListener("blur", finishSelectionDrag);
+window.addEventListener("pointercancel", finishSelectionDrag, true);
+
 function revealCursorSoon() {
-  if (revealRaf) return;
+  if (revealRaf || selectionDragging) return;
   revealRaf = window.requestAnimationFrame(() => {
     revealRaf = 0;
     // A click lands where the reader can already see it. Scrolling for it
     // would move the text right after the click, under the pointer, which
     // is what makes a line feel like it jumped. Only the caret moved by
     // the keyboard scrolls the page.
-    if (performance.now() - lastPointerAt < 500) return;
+    if (selectionDragging || performance.now() - lastPointerAt < 500) return;
     const head = view.state.selection.main.head;
     revealPosition(head);
   });
@@ -1299,28 +1341,6 @@ function revealPosition(pos: number) {
     } else if (coords.bottom > rect.bottom - margin) {
       els.scroller.scrollTop += coords.bottom - (rect.bottom - margin);
     }
-  });
-}
-
-/** revealAtTop scrolls the page so pos sits near the top, which is where a
- * jump from the outline should leave the heading it jumps to. */
-function revealAtTop(pos: number) {
-  const align = () => {
-    const rect = els.scroller.getBoundingClientRect();
-    const margin = 72;
-    const coords = view.coordsAtPos(pos);
-    if (coords) {
-      els.scroller.scrollTop += coords.top - (rect.top + margin);
-      return;
-    }
-    const block = view.lineBlockAt(pos);
-    els.scroller.scrollTop += view.documentTop + block.top - (rect.top + margin);
-  };
-  window.requestAnimationFrame(() => {
-    align();
-    // The page renders more of the note once it scrolls, which can move
-    // the heading; land once more after that layout pass.
-    window.requestAnimationFrame(align);
   });
 }
 
@@ -1357,6 +1377,21 @@ function reloadDocument(payload: ReloadPayload) {
   toast("已从磁盘更新");
 }
 
+/** dispatchWithoutReveal runs a transaction that controls its own scrolling,
+ * and cancels a caret reveal queued by the change before it. */
+function dispatchWithoutReveal(dispatch: () => void) {
+  if (revealRaf) {
+    window.cancelAnimationFrame(revealRaf);
+    revealRaf = 0;
+  }
+  keepViewportOnInsert = true;
+  try {
+    dispatch();
+  } finally {
+    keepViewportOnInsert = false;
+  }
+}
+
 function insertText(
   text: string,
   opts: { block?: boolean; atCursor?: boolean; cursor?: (insert: string) => number } = {},
@@ -1372,10 +1407,24 @@ function insertText(
     if (before.length > 0 && !before.endsWith("\n")) insert = "\n" + insert;
     if (!after.startsWith("\n") && after.length > 0) insert = insert + "\n";
   }
-  view.dispatch({
-    changes: { from, to, insert },
-    selection: { anchor: from + (opts.cursor ? opts.cursor(insert) : insert.length) },
-    scrollIntoView: true,
+  dispatchWithoutReveal(() => {
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + (opts.cursor ? opts.cursor(insert) : insert.length) },
+    });
+  });
+  view.focus();
+}
+
+/** replaceSelectionText pastes plain text into every selection range without
+ * moving the page. */
+function replaceSelectionText(text: string): void {
+  if (isReadOnly()) return;
+  dispatchWithoutReveal(() => {
+    view.dispatch({
+      ...view.state.replaceSelection(text.replace(/\r\n?/g, "\n")),
+      userEvent: "input.paste",
+    });
   });
   view.focus();
 }
@@ -1697,70 +1746,64 @@ async function handlePaste(event: ClipboardEvent) {
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
   if (isReadOnly() || !event.clipboardData) return;
   const data = event.clipboardData;
+  // Never leave a paste to CodeMirror's own handler: it scrolls the caret
+  // to the bottom of a long insertion, which makes the page jump.
+  event.preventDefault();
   const files = clipboardFiles(data);
   if (files.length) {
-    event.preventDefault();
     await insertFiles(files);
     return;
   }
   const html = data.getData("text/html");
   // Inside a code block the text is literal: converting the clipboard's
   // HTML would escape brackets and turn each source line into a paragraph.
-  // Take the code out of the HTML when it is there, otherwise let
-  // CodeMirror insert the plain text unchanged.
+  // Take the code out of the HTML when it is there, otherwise insert the
+  // plain text unchanged.
   if (inFencedCode()) {
-    const literal = data.getData("text/plain");
+    const literal = data.getData("text/plain") || data.getData("text/uri-list");
     const code = html ? pastedCodeHTML(html) : null;
     // The plain text keeps every line. When the HTML only holds one line
     // but the clipboard's text has more, the HTML markup (spans, say)
     // lost the breaks the text still has, so the text wins.
     const htmlFlat = code !== null && !code.text.includes("\n");
     if (literal && (!code || (htmlFlat && literal.includes("\n")))) {
-      event.preventDefault();
-      insertText(literal);
+      replaceSelectionText(literal);
       return;
     }
-    if (code) {
-      event.preventDefault();
-      insertText(code.text);
-    }
+    if (code) insertText(code.text);
     return;
   }
   if (html && html.trim()) {
     const code = pastedCodeHTML(html);
     if (code) {
-      event.preventDefault();
       insertText(fencedCodeBlock(code.text, code.lang), { block: true });
       return;
     }
     const markdownText = markdownFromHTML(html);
     if (markdownText) {
-      event.preventDefault();
       insertPastedMarkdown(markdownText);
       return;
     }
-    // The HTML was unreadable: let the plain text below paste instead.
+    // The HTML was unreadable: use the plain text below instead.
   }
-  const text = data.getData("text/plain");
-  if (text) {
-    const body = text.replace(/\r\n?/g, "\n");
-    // A plain Markdown table is inserted with a blank line after it, so
-    // its page opens with the table rendered rather than as the active
-    // source block. Other text keeps CodeMirror's own paste behavior.
-    if (isMarkdownTable(body)) {
-      event.preventDefault();
-      insertText(body.trimEnd() + "\n", { block: true });
-      return;
-    }
-    // CodeMirror handles plain text, but a URL pasted over a selection
-    // becomes a Markdown link in Obsidian.
-    const { from, to } = view.state.selection.main;
-    const selected = view.state.sliceDoc(from, to);
-    if (selected && /^https?:\/\/\S+$/.test(text.trim())) {
-      event.preventDefault();
-      insertText(`[${selected}](${text.trim()})`);
-    }
+  const text = data.getData("text/plain") || data.getData("text/uri-list");
+  if (!text) return;
+  const body = text.replace(/\r\n?/g, "\n");
+  // A plain Markdown table is inserted with a blank line after it, so
+  // its page opens with the table rendered rather than as the active
+  // source block.
+  if (isMarkdownTable(body)) {
+    insertText(body.trimEnd() + "\n", { block: true });
+    return;
   }
+  // A URL pasted over a selection becomes a Markdown link in Obsidian.
+  const { from, to } = view.state.selection.main;
+  const selected = view.state.sliceDoc(from, to);
+  if (selected && /^https?:\/\/\S+$/.test(text.trim())) {
+    insertText(`[${selected}](${text.trim()})`);
+    return;
+  }
+  replaceSelectionText(text);
 }
 
 /** inFencedCode reports whether the caret sits in a fenced code block, so
@@ -2978,15 +3021,21 @@ function renderOutline() {
     els.outlineList.appendChild(empty);
     return;
   }
-  for (const heading of headings) {
+  for (let index = 0; index < headings.length; index++) {
+    const heading = headings[index];
     const item = document.createElement("button");
     item.type = "button";
     item.className = `outline-item outline-level-${heading.level}`;
     item.textContent = heading.text;
     item.addEventListener("click", () => {
-      const line = view.state.doc.line(Math.min(heading.line + 1, view.state.doc.lines));
-      view.dispatch({ selection: { anchor: line.from } });
-      revealAtTop(line.from);
+      const target = outlineItems[index] ?? heading;
+      const pos = Math.min(target.offset, view.state.doc.length);
+      dispatchWithoutReveal(() => {
+        view.dispatch({
+          selection: { anchor: pos },
+          effects: EditorView.scrollIntoView(pos, { y: "start", yMargin: 72 }),
+        });
+      });
       view.focus();
     });
     els.outlineList.appendChild(item);
