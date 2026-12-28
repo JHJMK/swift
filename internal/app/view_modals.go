@@ -229,6 +229,13 @@ func (a *app) settingsModal(c *ui.Context) {
 						ui.Text(c, msg).FontSize(12).TextColor(color)
 					}
 				}
+				if a.settingsNotice != "" {
+					color := t.TextMuted
+					if a.settingsNoticeIsErr {
+						color = t.Danger
+					}
+					ui.Text(c, a.settingsNotice).FontSize(12).TextColor(color)
+				}
 
 				ui.Box(c).Height(1).Background(t.Border)
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -238,12 +245,16 @@ func (a *app) settingsModal(c *ui.Context) {
 					ui.Box(c).Grow(1)
 					if ui.PrimaryButton(c, "完成").Clicked() {
 						if a.syncRestoring.Load() {
-							a.setSyncNotes("正在从远端恢复，请稍候…", false)
+							a.settingsNotice = "正在从远端恢复，请稍候…"
+							a.settingsNoticeIsErr = false
 							a.update()
 						} else if err := a.applySyncSettings(); err != nil {
-							a.setSyncNotes(err.Error(), true)
+							a.settingsNotice = err.Error()
+							a.settingsNoticeIsErr = true
 							a.update()
 						} else {
+							a.settingsNotice = ""
+							a.settingsNoticeIsErr = false
 							a.settingsOpen = false
 							open = false
 						}
@@ -255,6 +266,8 @@ func (a *app) settingsModal(c *ui.Context) {
 	if !open {
 		a.settingsOpen = false
 		a.showSyncSecret = false
+		a.settingsNotice = ""
+		a.settingsNoticeIsErr = false
 	}
 }
 

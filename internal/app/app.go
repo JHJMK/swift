@@ -170,11 +170,13 @@ type app struct {
 	// firstDoc asks for the names of a first knowledge base and document.
 	firstDoc *firstDocState
 
-	settingsOpen     bool
-	settingsSection  string
-	pageSettingsOpen bool
-	trashOpen        bool
-	trash            []TrashEntry
+	settingsOpen        bool
+	settingsSection     string
+	settingsNotice      string
+	settingsNoticeIsErr bool
+	pageSettingsOpen    bool
+	trashOpen           bool
+	trash               []TrashEntry
 
 	searchOpen    bool
 	searchQuery   string
