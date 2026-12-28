@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { outlineIndexAt } from "../src/markdown.ts";
+import { ChangeSet, Text } from "@codemirror/state";
+
+import {
+  mapOutlineHeadings,
+  outlineHeadings,
+  outlineIndexAt,
+  parseFences,
+} from "../src/markdown.ts";
 import type { OutlineHeading } from "../src/types.ts";
 
 const headings: OutlineHeading[] = [
@@ -25,4 +32,19 @@ test("a page scrolled above its first heading keeps the first one", () => {
 
 test("a page without headings has nothing to highlight", () => {
   assert.equal(outlineIndexAt([], 0), -1);
+});
+
+test("outline positions follow edits made before the outline rerenders", () => {
+  const before = Text.of(["# 开始", "", "正文", "## 细节", "", "## 结尾"]);
+  const previous = outlineHeadings(before.toString().split("\n"), parseFences([]));
+  const changes = ChangeSet.of({ from: 0, insert: "## 临时标题\n\n" }, before.length);
+  const doc = changes.apply(before);
+  const mapped = mapOutlineHeadings(previous, changes, doc);
+  const expected = outlineHeadings(doc.toString().split("\n"), parseFences([])).filter(
+    (heading) => heading.text !== "临时标题",
+  );
+
+  assert.deepEqual(mapped, expected);
+  assert.equal(mapped[0].line, 2);
+  assert.equal(mapped[0].offset, doc.line(3).from);
 });

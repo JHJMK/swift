@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { groupVisualRows } from "../src/selection-layer.ts";
+import { groupVisualRows, rowEdges } from "../src/selection-layer.ts";
 
 test("hidden trailing markup stays on the same visual row", () => {
   const rows = groupVisualRows(
@@ -66,4 +66,40 @@ test("DOMRect-like boxes with prototype getters keep their geometry", () => {
     { top: 100, bottom: 120 },
     { top: 128, bottom: 148 },
   ]);
+});
+
+test("a selection ending at the last character stops at that character", () => {
+  const view = {
+    coordsAtPos(pos: number) {
+      assert.equal(pos, 8);
+      return { left: 1110, right: 1160 };
+    },
+  };
+  const edges = rowEdges(
+    view as Parameters<typeof rowEdges>[0],
+    { from: 0, to: 8 } as Parameters<typeof rowEdges>[1],
+    { from: 0, to: 8, top: 100, bottom: 120 },
+    32,
+    1200,
+    1000,
+  );
+  assert.deepEqual(edges, { left: 32, right: 160 });
+});
+
+test("a selection crossing the newline after a row fills its column", () => {
+  const view = {
+    coordsAtPos(pos: number) {
+      assert.equal(pos, 2);
+      return { left: 1040, right: 1090 };
+    },
+  };
+  const edges = rowEdges(
+    view as Parameters<typeof rowEdges>[0],
+    { from: 2, to: 9 } as Parameters<typeof rowEdges>[1],
+    { from: 0, to: 8, top: 100, bottom: 120 },
+    32,
+    1200,
+    1000,
+  );
+  assert.deepEqual(edges, { left: 40, right: 1200 });
 });

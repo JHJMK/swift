@@ -138,7 +138,7 @@ function visualRows(view: EditorView, block: BlockInfo, el: HTMLElement): RowGeo
 }
 
 /** rowEdges gives the horizontal extent of the selection on one visual row. */
-function rowEdges(
+export function rowEdges(
   view: EditorView,
   range: SelectionRange,
   row: RowGeometry,
@@ -153,7 +153,7 @@ function rowEdges(
       const coords = view.coordsAtPos(range.from, 1);
       if (coords) left = coords.left - baseLeft;
     }
-    if (range.to < row.to) {
+    if (range.to <= row.to) {
       const coords = view.coordsAtPos(range.to, -1);
       if (coords) right = coords.right - baseLeft;
     }
@@ -206,21 +206,6 @@ function selectionMarkers(view: EditorView): LayerMarker[] {
           to: block.to,
           top: rect.top - baseTop,
           bottom: rect.bottom - baseTop,
-          left: colLeft,
-          right: colRight,
-        });
-        continue;
-      }
-
-      // A whole logical line, wrapped or not, is one continuous selection
-      // band and does not need per-row DOM measurements.
-      if (range.from <= block.from && range.to >= block.to) {
-        const box = contentBox(el);
-        selected.push({
-          from: block.from,
-          to: block.to,
-          top: box.top - baseTop,
-          bottom: box.bottom - baseTop,
           left: colLeft,
           right: colRight,
         });

@@ -50,6 +50,7 @@ import {
   countWords,
   fenceAt,
   fencedCodeBlock,
+  mapOutlineHeadings,
   outlineHeadings,
   outlineIndexAt,
   parseFences,
@@ -590,6 +591,7 @@ function makeEditorState(doc: string): EditorState {
         if (update.docChanged && !loading) {
           closeContextMenu();
           currentMarkdown = update.state.doc.toString();
+          outlineItems = mapOutlineHeadings(outlineItems, update.changes, update.state.doc);
           markDirty();
           queueCount();
           queueOutline();
@@ -1342,28 +1344,6 @@ function revealPosition(pos: number) {
   });
 }
 
-/** revealAtTop scrolls the page so pos sits near the top, which is where a
- * jump from the outline should leave the heading it jumps to. */
-function revealAtTop(pos: number) {
-  const align = () => {
-    const rect = els.scroller.getBoundingClientRect();
-    const margin = 72;
-    const coords = view.coordsAtPos(pos);
-    if (coords) {
-      els.scroller.scrollTop += coords.top - (rect.top + margin);
-      return;
-    }
-    const block = view.lineBlockAt(pos);
-    els.scroller.scrollTop += view.documentTop + block.top - (rect.top + margin);
-  };
-  window.requestAnimationFrame(() => {
-    align();
-    // The page renders more of the note once it scrolls, which can move
-    // the heading; land once more after that layout pass.
-    window.requestAnimationFrame(align);
-  });
-}
-
 /** reloadDocument replaces the page's text after an external edit. */
 function reloadDocument(payload: ReloadPayload) {
   if (!current || payload.id !== docId || loading) return;
@@ -1397,8 +1377,8 @@ function reloadDocument(payload: ReloadPayload) {
   toast("已从磁盘更新");
 }
 
-/** dispatchWithoutReveal runs an insertion without scrolling the caret into
- * view, and cancels a reveal queued by the change before it. */
+/** dispatchWithoutReveal runs a transaction that controls its own scrolling,
+ * and cancels a caret reveal queued by the change before it. */
 function dispatchWithoutReveal(dispatch: () => void) {
   if (revealRaf) {
     window.cancelAnimationFrame(revealRaf);
@@ -3041,15 +3021,21 @@ function renderOutline() {
     els.outlineList.appendChild(empty);
     return;
   }
-  for (const heading of headings) {
+  for (let index = 0; index < headings.length; index++) {
+    const heading = headings[index];
     const item = document.createElement("button");
     item.type = "button";
     item.className = `outline-item outline-level-${heading.level}`;
     item.textContent = heading.text;
     item.addEventListener("click", () => {
-      const line = view.state.doc.line(Math.min(heading.line + 1, view.state.doc.lines));
-      view.dispatch({ selection: { anchor: line.from } });
-      revealAtTop(line.from);
+      const target = outlineItems[index] ?? heading;
+      const pos = Math.min(target.offset, view.state.doc.length);
+      dispatchWithoutReveal(() => {
+        view.dispatch({
+          selection: { anchor: pos },
+          effects: EditorView.scrollIntoView(pos, { y: "start", yMargin: 72 }),
+        });
+      });
       view.focus();
     });
     els.outlineList.appendChild(item);
